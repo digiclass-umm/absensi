@@ -8,7 +8,7 @@ Sistem manajemen kelas dan presensi digital untuk Program Studi Bisnis Digital, 
 - **Backend:** Google Apps Script.
 - **Database:** Google Spreadsheet.
 - **Source control:** GitHub.
-- **Deployment:** Google Apps Script menggunakan `clasp`.
+- **Deployment:** Google Apps Script Editor melalui browser (tanpa instalasi lokal).
 
 ## Keputusan multi-kelas
 
@@ -22,8 +22,16 @@ Sistem manajemen kelas dan presensi digital untuk Program Studi Bisnis Digital, 
 ## Struktur proyek
 
 - `frontend/` — sumber antarmuka web.
-- `gas/` — kode backend dan file proyek Google Apps Script.
+- `gas/` — kode backend dan file HTML yang dijalankan oleh Google Apps Script.
 - `docs/` — dokumentasi arsitektur, setup, dan pengujian.
+
+## Alur kerja tanpa instalasi lokal
+
+- GitHub Web adalah sumber kode utama.
+- Perubahan dibuat dan disimpan melalui GitHub Web.
+- Kode dipindahkan ke Apps Script Editor melalui browser.
+- Pengujian dan deployment dilakukan dari Apps Script Editor.
+- `.clasp.json` dan konfigurasi lokal tidak perlu dimasukkan ke repository.
 
 ## Status pengembangan
 
