@@ -258,3 +258,33 @@ function initializeMainBusinessDigitalDepartment() {
     status: 'aktif'
   });
 }
+
+
+/**
+ * Pemeriksaan baca-saja struktur tabel RegistrasiKelas.
+ * Menampilkan nama kolom dan jumlah data tanpa mengubah isi database.
+ * Jalankan manual dari Apps Script Editor.
+ */
+function testMainClassRegistrations() {
+  const db = getMainDatabase_();
+  const sheet = requireMainSheet_(db, 'RegistrasiKelas');
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+
+  if (lastColumn < 1) {
+    throw new Error('Tabel RegistrasiKelas belum memiliki header.');
+  }
+
+  const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0];
+  const result = {
+    spreadsheetName: db.getName(),
+    sheetName: sheet.getName(),
+    headers: headers,
+    recordCount: Math.max(0, lastRow - 1),
+    lastRow: lastRow,
+    lastColumn: lastColumn
+  };
+
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
