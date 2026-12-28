@@ -235,3 +235,17 @@ function initializeMainInstitutionProfile() {
     status: 'aktif'
   });
 }
+
+/**
+ * Menyimpan data awal Jurusan Bisnis Digital.
+ * Menggunakan ID dan kode tetap agar aman dijalankan ulang (upsert).
+ * Jalankan manual dari Apps Script Editor, bukan endpoint publik.
+ */
+function initializeMainBusinessDigitalDepartment() {
+  return saveMainDepartment({
+    departmentId: 'BISDIG',
+    code: 'BISDIG',
+    name: 'Bisnis Digital',
+    status: 'aktif'
+  });
+}
