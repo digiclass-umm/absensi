@@ -171,7 +171,7 @@ function verifyClassRegistration(verificationData) {
     if (!/^[A-Za-z0-9-]{20,80}$/.test(registrationId)) {
       return errorResponse_('Permohonan pendaftaran tidak valid.');
     }
-    if (!/^\d{6}$/.test(code)) {
+    if (!/^\\d{6}$/.test(code)) {
       return errorResponse_('Masukkan kode verifikasi enam digit.');
     }
 
@@ -183,6 +183,32 @@ function verifyClassRegistration(verificationData) {
     if (!registration) {
       return errorResponse_('Permohonan pendaftaran tidak ditemukan.');
     }
+
+    const allowedStatuses = [
+      REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING,
+      REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
+      REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE
+    ];
+    if (allowedStatuses.indexOf(String(registration.status)) === -1) {
+      return errorResponse_('Permohonan ini tidak dapat diverifikasi. Silakan hubungi pengelola DIGICLASS.');
+    }
+
+    // Kode tetap diwajibkan saat melanjutkan provisioning agar registrationId
+    // saja tidak cukup untuk membuat atau mengaktifkan database kelas.
+    const attempts = Number(registration.percobaan_verifikasi || 0);
+    const expectedHash = String(registration.kode_verifikasi_hash || '');
+    const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt);
+
+    if (!expectedHash || !constantTimeStringEquals_(expectedHash, actualHash)) {
+      if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          percobaan_verifikasi: attempts + 1,
+          diperbarui_pada: new Date()
+        });
+      }
+      return errorResponse_('Kode verifikasi tidak sesuai.');
+    }
+
     if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
       return successResponse_({
         status: 'active',
@@ -190,50 +216,44 @@ function verifyClassRegistration(verificationData) {
         message: 'Pendaftaran kelas ini sudah berhasil diverifikasi.'
       });
     }
-    if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
-      return errorResponse_('Permohonan ini tidak lagi menunggu verifikasi. Silakan ajukan pendaftaran baru.');
-    }
 
-    const attempts = Number(registration.percobaan_verifikasi || 0);
     if (attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-      updateRegistrationRow_(registrationSheet, registrationId, {
-        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-        tahap_provisioning: 'batas_percobaan_verifikasi',
-        diperbarui_pada: new Date()
-      });
-      return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Silakan ajukan pendaftaran baru.');
+      if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
+          tahap_provisioning: 'batas_percobaan_verifikasi',
+          diperbarui_pada: new Date()
+        });
+      }
+      return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Hubungi pengelola DIGICLASS untuk pemeriksaan permohonan.');
     }
 
-    const expiry = new Date(registration.verifikasi_kedaluwarsa);
-    if (!expiry || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
+    let classId = String(registration.class_id || '').trim();
+
+    if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
+      const expiry = new Date(registration.verifikasi_kedaluwarsa);
+      if (!expiry || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
+          tahap_provisioning: 'kode_verifikasi_kedaluwarsa',
+          diperbarui_pada: new Date()
+        });
+        return errorResponse_('Kode verifikasi sudah kedaluwarsa. Silakan ajukan pendaftaran baru.');
+      }
+
+      // Buat class_id hanya sekali. Jika sudah tersimpan akibat eksekusi
+      // parsial, jangan menggantinya dengan UUID baru.
+      if (!classId) classId = Utilities.getUuid();
       updateRegistrationRow_(registrationSheet, registrationId, {
-        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-        tahap_provisioning: 'kode_verifikasi_kedaluwarsa',
+        class_id: classId,
+        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
+        tahap_provisioning: 'membuat_database_kelas',
+        terverifikasi_pada: new Date(),
         diperbarui_pada: new Date()
       });
-      return errorResponse_('Kode verifikasi sudah kedaluwarsa. Silakan ajukan pendaftaran baru.');
+    } else if (!/^[A-Za-z0-9-]{20,80}$/.test(classId)) {
+      throw new Error('Permohonan berstatus provisioning tetapi class_id tidak valid. Perlu pemeriksaan manual.');
     }
-
-    const expectedHash = String(registration.kode_verifikasi_hash || '');
-    const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt);
-    if (!constantTimeStringEquals_(expectedHash, actualHash)) {
-      updateRegistrationRow_(registrationSheet, registrationId, {
-        percobaan_verifikasi: attempts + 1,
-        diperbarui_pada: new Date()
-      });
-      return errorResponse_('Kode verifikasi tidak sesuai.');
-    }
-
-    // Kode benar. Tandai provisioning sebelum membuat file agar proses
-    // paralel tidak dapat membuat database kelas kedua.
-    const classId = Utilities.getUuid();
-    updateRegistrationRow_(registrationSheet, registrationId, {
-      class_id: classId,
-      status: REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
-      tahap_provisioning: 'membuat_database_kelas',
-      terverifikasi_pada: new Date(),
-      diperbarui_pada: new Date()
-    });
 
     const classInfo = {
       classId: classId,
@@ -242,12 +262,13 @@ function verifyClassRegistration(verificationData) {
       departmentId: String(registration.jurusan_id)
     };
 
+    // createClassDatabase_ sekarang melanjutkan Spreadsheet yang sama
+    // berdasarkan class_id yang tersimpan di Script Properties.
     const database = createClassDatabase_(classInfo);
 
-    // Simpan Spreadsheet ID segera setelah helper berhasil mengembalikannya.
     updateRegistrationRow_(registrationSheet, registrationId, {
       spreadsheet_id: database.spreadsheetId,
-      tahap_provisioning: 'mencatat_admin_awal',
+      tahap_provisioning: 'menyiapkan_admin_awal',
       diperbarui_pada: new Date()
     });
 
@@ -263,11 +284,23 @@ function verifyClassRegistration(verificationData) {
       email: String(registration.email_pendaftar)
     });
 
-    // Aktifkan database kelas terlebih dahulu. Direktori pusat baru ditulis
-    // setelah struktur dan akun Admin awal berhasil disiapkan.
+    // Direktori ditulis sebagai provisioning dahulu agar belum dianggap
+    // sebagai kelas aktif oleh pembaca direktori.
+    upsertClassDirectoryEntry_(mainDb.getSheetByName('DirektoriDatabase'), {
+      class_id: classId,
+      kode_kelas: classInfo.classCode,
+      nama_kelas: classInfo.className,
+      jurusan_id: classInfo.departmentId,
+      spreadsheet_id: database.spreadsheetId,
+      schema_version: database.schemaVersion,
+      status: 'provisioning',
+      dibuat_pada: new Date(),
+      diperbarui_pada: new Date()
+    });
+
     setClassDatabaseStatus_(database.spreadsheetId, 'active');
 
-    appendObjectRow_(mainDb.getSheetByName('DirektoriDatabase'), {
+    upsertClassDirectoryEntry_(mainDb.getSheetByName('DirektoriDatabase'), {
       class_id: classId,
       kode_kelas: classInfo.classCode,
       nama_kelas: classInfo.className,
@@ -289,7 +322,8 @@ function verifyClassRegistration(verificationData) {
     logEvent_('class_registration_activated', {
       registrationId: registrationId,
       classId: classId,
-      classCode: classInfo.classCode
+      classCode: classInfo.classCode,
+      spreadsheetId: database.spreadsheetId
     });
 
     return successResponse_({
@@ -304,9 +338,8 @@ function verifyClassRegistration(verificationData) {
       message: error && error.message ? error.message : 'unknown'
     });
 
-    // Jangan mengubah status provisioning menjadi gagal secara membabi buta:
-    // jika file sudah tercipta, proses perlu dipulihkan menggunakan ID yang
-    // mungkin telah tersimpan pada baris registrasi.
+    // Status provisioning sengaja dipertahankan agar permohonan dapat
+    // dilanjutkan dengan kode email yang sama tanpa membuat database kedua.
     try {
       if (registrationId) {
         const db = getMainDatabase_();
@@ -326,7 +359,7 @@ function verifyClassRegistration(verificationData) {
       });
     }
 
-    return errorResponse_('Verifikasi diterima, tetapi persiapan kelas belum selesai. Hubungi pengelola DIGICLASS dengan ID permohonan: ' + registrationId);
+    return errorResponse_('Verifikasi diterima, tetapi persiapan kelas belum selesai. Anda dapat mencoba melanjutkan kembali menggunakan kode verifikasi yang sama. ID permohonan: ' + registrationId);
   } finally {
     lock.releaseLock();
   }
@@ -440,6 +473,65 @@ function classCodeExists_(registrationSheet, directorySheet, classCode) {
   return false;
 }
 
+/**
+ * Upsert direktori berdasarkan class_id. Aman dipanggil ulang saat provisioning
+ * dilanjutkan dan menolak benturan kode kelas atau identitas database.
+ */
+function upsertClassDirectoryEntry_(sheet, entry) {
+  if (!sheet) throw new Error('Sheet DirektoriDatabase tidak ditemukan.');
+
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  const required = [
+    'class_id', 'kode_kelas', 'nama_kelas', 'jurusan_id',
+    'spreadsheet_id', 'schema_version', 'status', 'dibuat_pada', 'diperbarui_pada'
+  ];
+  required.forEach(function(column) {
+    if (headers.indexOf(column) < 0) {
+      throw new Error('Kolom ' + column + ' tidak ditemukan pada DirektoriDatabase.');
+    }
+  });
+
+  const values = sheet.getDataRange().getValues();
+  const classIdIndex = headers.indexOf('class_id');
+  const classCodeIndex = headers.indexOf('kode_kelas');
+  const statusIndex = headers.indexOf('status');
+  let matchedRow = 0;
+
+  for (let i = 1; i < values.length; i++) {
+    const rowClassId = String(values[i][classIdIndex] || '');
+    const rowClassCode = String(values[i][classCodeIndex] || '').toUpperCase();
+    const rowStatus = String(values[i][statusIndex] || '').toLowerCase();
+
+    if (rowClassId === entry.class_id) {
+      if (matchedRow) throw new Error('class_id ditemukan lebih dari satu kali di DirektoriDatabase.');
+      matchedRow = i + 1;
+      if (rowClassCode !== String(entry.kode_kelas).toUpperCase()) {
+        throw new Error('Kode kelas pada direktori tidak cocok dengan class_id.');
+      }
+    } else if (rowClassCode === String(entry.kode_kelas).toUpperCase() &&
+               rowStatus !== 'nonaktif') {
+      throw new Error('Kode kelas sudah terhubung dengan database lain.');
+    }
+  }
+
+  if (!matchedRow) {
+    appendObjectRow_(sheet, entry);
+    return;
+  }
+
+  const createdIndex = headers.indexOf('dibuat_pada');
+  const existingCreatedAt = createdIndex >= 0 ? values[matchedRow - 1][createdIndex] : '';
+  const updates = Object.assign({}, entry, {
+    dibuat_pada: existingCreatedAt || entry.dibuat_pada,
+    diperbarui_pada: new Date()
+  });
+
+  Object.keys(updates).forEach(function(key) {
+    const columnIndex = headers.indexOf(key);
+    if (columnIndex >= 0) sheet.getRange(matchedRow, columnIndex + 1).setValue(updates[key]);
+  });
+}
+
 /** Mengirim kode sekali pakai ke alamat email yang didaftarkan. */
 function sendClassRegistrationVerificationEmail_(input, code) {
   const subject = 'Kode Verifikasi Pendaftaran Kelas DIGICLASS';
@@ -551,26 +643,43 @@ function updateRegistrationRow_(sheet, registrationId, updates) {
 /** Membuat atau mengambil identitas pengguna global berdasarkan email. */
 function createGlobalUserIfMissing_(mainDb, name, email) {
   const sheet = mainDb.getSheetByName('PenggunaUtama');
+  if (!sheet) throw new Error('Sheet PenggunaUtama tidak ditemukan.');
+
   const values = sheet.getDataRange().getValues();
-  const headers = values[0];
+  const headers = values[0] || [];
   const emailIndex = headers.indexOf('email');
   const userIdIndex = headers.indexOf('user_id');
+  const statusIndex = headers.indexOf('status');
+  const verifiedIndex = headers.indexOf('email_terverifikasi');
+  if (emailIndex < 0 || userIdIndex < 0 || statusIndex < 0) {
+    throw new Error('Struktur sheet PenggunaUtama tidak sesuai.');
+  }
 
+  let matchedRow = 0;
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][emailIndex]).toLowerCase() === email.toLowerCase()) {
-      const statusIndex = headers.indexOf('status');
-      const verifiedIndex = headers.indexOf('email_terverifikasi');
+    if (String(values[i][emailIndex]).trim().toLowerCase() === email.toLowerCase()) {
+      if (matchedRow) throw new Error('Email ditemukan lebih dari satu kali di PenggunaUtama.');
+      matchedRow = i + 1;
+
       const existingStatus = String(values[i][statusIndex] || '').toLowerCase();
       if (existingStatus === 'nonaktif' || existingStatus === 'blocked') {
         throw new Error('Akun email ini tidak diizinkan mendaftar.');
       }
-      if (verifiedIndex >= 0 && values[i][verifiedIndex] !== true) {
-        sheet.getRange(i + 1, verifiedIndex + 1).setValue(true);
-        const updatedIndex = headers.indexOf('diperbarui_pada');
-        if (updatedIndex >= 0) sheet.getRange(i + 1, updatedIndex + 1).setValue(new Date());
-      }
-      return String(values[i][userIdIndex]);
     }
+  }
+
+  if (matchedRow) {
+    const rowValues = sheet.getRange(matchedRow, 1, 1, headers.length).getValues()[0];
+    const existingUserId = String(rowValues[userIdIndex] || '').trim();
+    if (!existingUserId) throw new Error('Akun global memiliki user_id kosong.');
+
+    // Kode email yang benar membuktikan kepemilikan alamat email ini.
+    if (verifiedIndex >= 0 && rowValues[verifiedIndex] !== true) {
+      sheet.getRange(matchedRow, verifiedIndex + 1).setValue(true);
+    }
+    const updatedIndex = headers.indexOf('diperbarui_pada');
+    if (updatedIndex >= 0) sheet.getRange(matchedRow, updatedIndex + 1).setValue(new Date());
+    return existingUserId;
   }
 
   const userId = Utilities.getUuid();
@@ -593,11 +702,25 @@ function createInitialClassAdmin_(spreadsheetId, admin) {
   if (!sheet) throw new Error('Sheet Pengguna tidak ditemukan pada database kelas.');
 
   const values = sheet.getDataRange().getValues();
-  const headers = values[0];
+  const headers = values[0] || [];
+  const required = ['user_id', 'nama', 'email', 'peran', 'status'];
+  required.forEach(function(column) {
+    if (headers.indexOf(column) < 0) {
+      throw new Error('Kolom ' + column + ' tidak ditemukan pada sheet Pengguna.');
+    }
+  });
+
   const userIdIndex = headers.indexOf('user_id');
+  const emailIndex = headers.indexOf('email');
+  const roleIndex = headers.indexOf('peran');
 
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][userIdIndex]) === admin.userId) {
+      if (String(values[i][emailIndex]).toLowerCase() !== admin.email.toLowerCase() ||
+          String(values[i][roleIndex]).toLowerCase() !== 'admin') {
+        throw new Error('Keanggotaan user yang ditemukan tidak cocok dengan Admin awal.');
+      }
+      // Sudah dibuat pada eksekusi sebelumnya: jangan menimpa PIN atau status.
       return;
     }
   }
