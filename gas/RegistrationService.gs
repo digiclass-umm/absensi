@@ -512,19 +512,34 @@ function upsertClassDirectoryEntry_(sheet, entry) {
   const classIdIndex = headers.indexOf('class_id');
   const classCodeIndex = headers.indexOf('kode_kelas');
   const statusIndex = headers.indexOf('status');
+  const immutableFields = [
+    ['kode_kelas', entry.kode_kelas],
+    ['nama_kelas', entry.nama_kelas],
+    ['jurusan_id', entry.jurusan_id],
+    ['spreadsheet_id', entry.spreadsheet_id]
+  ];
   let matchedRow = 0;
 
   for (let i = 1; i < values.length; i++) {
-    const rowClassId = String(values[i][classIdIndex] || '');
-    const rowClassCode = String(values[i][classCodeIndex] || '').toUpperCase();
+    const rowClassId = String(values[i][classIdIndex] || '').trim();
+    const rowClassCode = String(values[i][classCodeIndex] || '').trim().toUpperCase();
     const rowStatus = String(values[i][statusIndex] || '').toLowerCase();
 
     if (rowClassId === entry.class_id) {
       if (matchedRow) throw new Error('class_id ditemukan lebih dari satu kali di DirektoriDatabase.');
       matchedRow = i + 1;
-      if (rowClassCode !== String(entry.kode_kelas).toUpperCase()) {
-        throw new Error('Kode kelas pada direktori tidak cocok dengan class_id.');
-      }
+
+      immutableFields.forEach(function(field) {
+        const columnIndex = headers.indexOf(field[0]);
+        const existingValue = String(values[i][columnIndex] || '').trim();
+        const expectedValue = String(field[1] || '').trim();
+        if (!existingValue || existingValue !== expectedValue) {
+          throw new Error(
+            'Identitas ' + field[0] + ' pada direktori tidak cocok dengan class_id. ' +
+            'Proses provisioning dihentikan demi keamanan.'
+          );
+        }
+      });
     } else if (rowClassCode === String(entry.kode_kelas).toUpperCase() &&
                rowStatus !== 'nonaktif') {
       throw new Error('Kode kelas sudah terhubung dengan database lain.');
