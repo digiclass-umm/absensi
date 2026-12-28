@@ -6,12 +6,12 @@
  * sebelum autentikasi dan AccessControl selesai dibuat.
  *
  * Jalankan:
- * - getMainDatabaseOverview() untuk memeriksa isi Database Utama.
+ * - testMainDatabaseOverview_() untuk memeriksa ringkasan Database Utama.
  * - saveMainInstitutionProfile_(data) untuk menyimpan profil institusi.
  * - saveMainDepartment_(data) untuk menambah/memperbarui jurusan.
  */
 
-function getMainDatabaseOverview() {
+function getMainDatabaseOverview_() {
   const db = getMainDatabase_();
   const institutionSheet = requireMainSheet_(db, 'Institusi');
   const departmentSheet = requireMainSheet_(db, 'Jurusan');
@@ -118,7 +118,7 @@ function saveMainDepartment_(data) {
   };
 }
 
-function listMainDepartments() {
+function listMainDepartments_() {
   const db = getMainDatabase_();
   const sheet = requireMainSheet_(db, 'Jurusan');
   if (sheet.getLastRow() < 2) return [];
@@ -216,8 +216,8 @@ function countRowsByStatus_(sheet, statusColumn, expectedStatus) {
  * Pemeriksaan baca-saja untuk menampilkan ringkasan Database Utama di Execution log.
  * Jalankan fungsi ini dari Apps Script Editor saat verifikasi.
  */
-function testMainDatabaseOverview() {
-  const overview = getMainDatabaseOverview();
+function testMainDatabaseOverview_() {
+  const overview = getMainDatabaseOverview_();
   Logger.log(JSON.stringify(overview, null, 2));
   return overview;
 }
@@ -231,8 +231,8 @@ function testMainDatabaseOverview() {
 /**
  * Pemeriksaan baca-saja untuk menampilkan daftar jurusan di Execution log.
  */
-function testMainDepartments() {
-  const departments = listMainDepartments();
+function testMainDepartments_() {
+  const departments = listMainDepartments_();
   Logger.log(JSON.stringify(departments, null, 2));
   return departments;
 }
@@ -265,7 +265,7 @@ function initializeMainBusinessDigitalDepartment_() {
  * Menampilkan nama kolom dan jumlah data tanpa mengubah isi database.
  * Jalankan manual dari Apps Script Editor.
  */
-function testMainClassRegistrations() {
+function testMainClassRegistrations_() {
   const db = getMainDatabase_();
   const sheet = requireMainSheet_(db, 'RegistrasiKelas');
   const lastRow = sheet.getLastRow();
