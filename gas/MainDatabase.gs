@@ -68,7 +68,6 @@ function initializeMainDatabase() {
     } else {
       spreadsheet = SpreadsheetApp.create('DIGICLASS - DATABASE UTAMA');
       spreadsheetId = spreadsheet.getId();
-
       // Simpan segera agar proses dapat dilanjutkan jika inisialisasi sheet gagal.
       properties.setProperty(MAIN_DATABASE_PROPERTY_KEY, spreadsheetId);
     }
@@ -182,8 +181,11 @@ function upsertMainSetting_(sheet, key, value, description) {
     const keys = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
     for (let index = 0; index < keys.length; index++) {
       if (keys[index][0] === key) {
-        sheet.getRange(index + 2, 2, 1, 3)
-          .setValues([[value, description, new Date()]]);
+        // Timestamp inisialisasi pertama tidak boleh berubah saat fungsi diulang.
+        if (key !== 'initialized_at') {
+          sheet.getRange(index + 2, 2, 1, 3)
+            .setValues([[value, description, new Date()]]);
+        }
         return;
       }
     }
