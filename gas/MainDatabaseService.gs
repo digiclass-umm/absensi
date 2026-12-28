@@ -221,3 +221,17 @@ function testMainDatabaseOverview() {
   Logger.log(JSON.stringify(overview, null, 2));
   return overview;
 }
+
+
+/**
+ * Menyimpan profil awal Universitas Muhammadiyah Maluku.
+ * Aman dijalankan ulang karena menggunakan institusi_id tetap (upsert).
+ * Jalankan manual dari Apps Script Editor, bukan endpoint publik.
+ */
+function initializeMainInstitutionProfile() {
+  return saveMainInstitutionProfile({
+    institutionId: 'UMMALUKU',
+    name: 'Universitas Muhammadiyah Maluku',
+    status: 'aktif'
+  });
+}
