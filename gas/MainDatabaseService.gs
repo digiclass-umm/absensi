@@ -190,8 +190,15 @@ function assertSingleInstitutionIdentity_(sheet) {
 
   let institutionRows = 0;
   for (let i = 1; i < values.length; i++) {
+    const hasData = values[i].some(function(value) {
+      return value !== '' && value !== null && value !== undefined;
+    });
+    if (!hasData) continue;
+
     const id = normalizeText_(values[i][idIndex]);
-    if (!id) continue;
+    if (!id) {
+      throw new Error('Baris institusi berisi data tetapi institusi_id kosong. Perbaiki data secara manual sebelum melanjutkan.');
+    }
     institutionRows++;
     if (id !== MAIN_SERVICE_INSTITUTION_ID) {
       throw new Error('Database Utama berisi ID institusi yang tidak sesuai. Perbaiki data secara manual sebelum melanjutkan.');
