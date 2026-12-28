@@ -263,6 +263,10 @@ function verifyClassRegistration(verificationData) {
       email: String(registration.email_pendaftar)
     });
 
+    // Aktifkan database kelas terlebih dahulu. Direktori pusat baru ditulis
+    // setelah struktur dan akun Admin awal berhasil disiapkan.
+    setClassDatabaseStatus_(database.spreadsheetId, 'active');
+
     appendObjectRow_(mainDb.getSheetByName('DirektoriDatabase'), {
       class_id: classId,
       kode_kelas: classInfo.classCode,
@@ -281,8 +285,6 @@ function verifyClassRegistration(verificationData) {
       tahap_provisioning: 'selesai',
       diperbarui_pada: new Date()
     });
-
-    setClassDatabaseStatus_(database.spreadsheetId, 'active');
 
     logEvent_('class_registration_activated', {
       registrationId: registrationId,
@@ -556,9 +558,16 @@ function createGlobalUserIfMissing_(mainDb, name, email) {
 
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][emailIndex]).toLowerCase() === email.toLowerCase()) {
-      const existingStatus = String(values[i][headers.indexOf('status')] || '').toLowerCase();
+      const statusIndex = headers.indexOf('status');
+      const verifiedIndex = headers.indexOf('email_terverifikasi');
+      const existingStatus = String(values[i][statusIndex] || '').toLowerCase();
       if (existingStatus === 'nonaktif' || existingStatus === 'blocked') {
         throw new Error('Akun email ini tidak diizinkan mendaftar.');
+      }
+      if (verifiedIndex >= 0 && values[i][verifiedIndex] !== true) {
+        sheet.getRange(i + 1, verifiedIndex + 1).setValue(true);
+        const updatedIndex = headers.indexOf('diperbarui_pada');
+        if (updatedIndex >= 0) sheet.getRange(i + 1, updatedIndex + 1).setValue(new Date());
       }
       return String(values[i][userIdIndex]);
     }
