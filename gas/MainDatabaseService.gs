@@ -7,8 +7,8 @@
  *
  * Jalankan:
  * - getMainDatabaseOverview() untuk memeriksa isi Database Utama.
- * - saveMainInstitutionProfile(data) untuk menyimpan profil institusi.
- * - saveMainDepartment(data) untuk menambah/memperbarui jurusan.
+ * - saveMainInstitutionProfile_(data) untuk menyimpan profil institusi.
+ * - saveMainDepartment_(data) untuk menambah/memperbarui jurusan.
  */
 
 function getMainDatabaseOverview() {
@@ -30,7 +30,7 @@ function getMainDatabaseOverview() {
  * @param {{institutionId?:string,name:string,rector?:string,dean?:string,
  * address?:string,officialEmail?:string,status?:string}} data
  */
-function saveMainInstitutionProfile(data) {
+function saveMainInstitutionProfile_(data) {
   const input = data || {};
   const name = cleanMainText_(input.name, 2, 160, 'Nama institusi');
   const institutionId = cleanMainText_(
@@ -68,7 +68,7 @@ function saveMainInstitutionProfile(data) {
  * @param {{departmentId?:string,code:string,name:string,faculty?:string,
  * head?:string,status?:string}} data
  */
-function saveMainDepartment(data) {
+function saveMainDepartment_(data) {
   const input = data || {};
   const code = cleanMainText_(input.code, 2, 24, 'Kode jurusan').toUpperCase();
   if (!/^[A-Z0-9_-]+$/.test(code)) {
@@ -237,8 +237,8 @@ function testMainDepartments() {
   return departments;
 }
 
-function initializeMainInstitutionProfile() {
-  return saveMainInstitutionProfile({
+function initializeMainInstitutionProfile_() {
+  return saveMainInstitutionProfile_({
     institutionId: 'UMMALUKU',
     name: 'Universitas Muhammadiyah Maluku',
     status: 'aktif'
@@ -250,8 +250,8 @@ function initializeMainInstitutionProfile() {
  * Menggunakan ID dan kode tetap agar aman dijalankan ulang (upsert).
  * Jalankan manual dari Apps Script Editor, bukan endpoint publik.
  */
-function initializeMainBusinessDigitalDepartment() {
-  return saveMainDepartment({
+function initializeMainBusinessDigitalDepartment_() {
+  return saveMainDepartment_({
     departmentId: 'BISDIG',
     code: 'BISDIG',
     name: 'Bisnis Digital',
