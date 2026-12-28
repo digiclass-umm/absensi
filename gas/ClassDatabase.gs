@@ -89,7 +89,33 @@ const CLASS_DATABASE_SHEETS = Object.freeze({
  */
 function createClassDatabase_(classInfo) {
   const info = validateClassDatabaseInfo_(classInfo);
-  const spreadsheet = SpreadsheetApp.create('DIGICLASS - ' + info.className);
+  const properties = PropertiesService.getScriptProperties();
+  const propertyKey = getClassDatabasePropertyKey_(info.classId);
+  let spreadsheet = null;
+  let createdNow = false;
+
+  // Jika proses sebelumnya sudah membuat file, gunakan file yang sama.
+  const storedSpreadsheetId = properties.getProperty(propertyKey);
+  if (storedSpreadsheetId) {
+    spreadsheet = SpreadsheetApp.openById(storedSpreadsheetId);
+
+    // ID pada Script Properties harus tetap mengarah ke database kelas ini.
+    if (spreadsheet.getName() !== 'DIGICLASS - ' + info.className) {
+      throw new Error('Database yang tersimpan untuk class_id ini tidak cocok dengan nama kelas. Proses dihentikan demi keamanan.');
+    }
+
+    const registry = spreadsheet.getSheetByName('MasterRegistry');
+    if (registry && registry.getLastRow() > 1) {
+      assertClassDatabaseIdentity_(registry, info);
+    }
+  } else {
+    spreadsheet = SpreadsheetApp.create('DIGICLASS - ' + info.className);
+    createdNow = true;
+
+    // Simpan ID segera setelah file dibuat, sebelum membuat sheet apa pun.
+    // Ini memungkinkan pemanggilan ulang melanjutkan file yang sama.
+    properties.setProperty(propertyKey, spreadsheet.getId());
+  }
 
   try {
     createClassDatabaseSheets_(spreadsheet);
@@ -99,18 +125,51 @@ function createClassDatabase_(classInfo) {
       spreadsheetId: spreadsheet.getId(),
       spreadsheetUrl: spreadsheet.getUrl(),
       spreadsheetName: spreadsheet.getName(),
-      schemaVersion: CLASS_DATABASE_SCHEMA_VERSION
+      schemaVersion: CLASS_DATABASE_SCHEMA_VERSION,
+      resumed: !createdNow
     };
   } catch (error) {
-    // Jangan hapus file otomatis. ID dan file perlu dipertahankan untuk
-    // pemeriksaan/pemulihan jika provisioning berhenti di tengah proses.
     logEvent_('class_database_provisioning_incomplete', {
       classId: info.classId,
       classCode: info.classCode,
       spreadsheetId: spreadsheet.getId(),
+      resumed: !createdNow,
       message: error && error.message ? error.message : 'unknown'
     });
     throw error;
+  }
+}
+
+/** Kunci Script Properties yang stabil untuk satu identitas kelas. */
+function getClassDatabasePropertyKey_(classId) {
+  return 'DIGICLASS_CLASS_DB_' + String(classId);
+}
+
+/** Pastikan database yang akan dilanjutkan benar-benar milik class_id ini. */
+function assertClassDatabaseIdentity_(registrySheet, info) {
+  const values = registrySheet.getRange(1, 1, registrySheet.getLastRow(), 2).getDisplayValues();
+  const metadata = {};
+
+  for (let i = 1; i < values.length; i++) {
+    const key = String(values[i][0] || '').trim();
+    if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(metadata, key)) {
+      throw new Error('MasterRegistry memiliki metadata duplikat: ' + key);
+    }
+    metadata[key] = String(values[i][1] || '').trim();
+  }
+
+  if (metadata.class_id && metadata.class_id !== info.classId) {
+    throw new Error('class_id pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+  }
+  if (metadata.class_code && metadata.class_code !== info.classCode) {
+    throw new Error('Kode kelas pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+  }
+  if (metadata.class_name && metadata.class_name !== info.className) {
+    throw new Error('Nama kelas pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+  }
+  if (metadata.department_id && metadata.department_id !== info.departmentId) {
+    throw new Error('Jurusan pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
   }
 }
 
@@ -195,6 +254,8 @@ function createClassDatabaseSheets_(spreadsheet) {
  */
 function writeClassDatabaseRegistry_(spreadsheet, info) {
   const sheet = spreadsheet.getSheetByName('MasterRegistry');
+  if (!sheet) throw new Error('Sheet MasterRegistry tidak ditemukan.');
+
   const metadata = {
     class_id: info.classId,
     class_code: info.classCode,
@@ -205,14 +266,36 @@ function writeClassDatabaseRegistry_(spreadsheet, info) {
     initialized_at: new Date().toISOString()
   };
 
-  const rows = Object.keys(metadata).map(function(key) {
-    return [key, metadata[key]];
-  });
-
+  const existing = {};
   if (sheet.getLastRow() > 1) {
-    throw new Error('MasterRegistry database kelas baru ternyata sudah berisi data.');
+    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getDisplayValues();
+    values.forEach(function(row) {
+      const key = String(row[0] || '').trim();
+      if (!key) return;
+      if (Object.prototype.hasOwnProperty.call(existing, key)) {
+        throw new Error('MasterRegistry memiliki metadata duplikat: ' + key);
+      }
+      existing[key] = String(row[1] || '').trim();
+    });
   }
 
-  sheet.getRange(2, 1, rows.length, 2).setValues(rows);
+  // Jangan pernah mengubah identitas yang sudah tersimpan dan tidak cocok.
+  ['class_id', 'class_code', 'class_name', 'department_id'].forEach(function(key) {
+    if (existing[key] && existing[key] !== String(metadata[key])) {
+      throw new Error('Metadata ' + key + ' tidak cocok dengan permohonan kelas.');
+    }
+  });
+
+  const missingRows = [];
+  Object.keys(metadata).forEach(function(key) {
+    if (Object.prototype.hasOwnProperty.call(existing, key)) return;
+    // initialized_at hanya dibuat sekali; status ditambahkan bila belum ada.
+    missingRows.push([key, metadata[key]]);
+  });
+
+  if (missingRows.length) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, missingRows.length, 2).setValues(missingRows);
+  }
+
   sheet.autoResizeColumns(1, 2);
 }
