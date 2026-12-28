@@ -17,6 +17,7 @@ Semua file di direktori ini merupakan sumber kode untuk proyek Apps Script.
 | ContentService.gs | Materi, tugas, kuis, informasi, kalender |
 | Utils.gs | Validasi umum, respons, dan penanganan error |
 | Index.html | Entry point antarmuka web yang disajikan GAS |
+| Setup.html | Form first-use untuk menyiapkan database kelas |
 
 ## Aturan implementasi
 
