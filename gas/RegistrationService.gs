@@ -813,21 +813,7 @@ function createInitialClassAdmin_(spreadsheetId, admin) {
   });
 }
 
-/** Ubah status MasterRegistry setelah seluruh langkah provisioning berhasil. */
-function setClassDatabaseStatus_(spreadsheetId, status) {
-  const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
-  const sheet = spreadsheet.getSheetByName('MasterRegistry');
-  if (!sheet || sheet.getLastRow() < 2) throw new Error('MasterRegistry belum tersedia.');
-
-  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
-  for (let i = 0; i < values.length; i++) {
-    if (values[i][0] === 'status') {
-      sheet.getRange(i + 2, 2).setValue(status);
-      return;
-    }
-  }
-  throw new Error('Status database kelas tidak ditemukan.');
-}
+/** Status Database Kelas dikelola oleh setClassDatabaseStatus_() di ClassDatabase.gs. */
 
 /** Samarkan email pada respons UI. */
 function maskRegistrationEmail_(email) {
