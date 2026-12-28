@@ -39,7 +39,7 @@ function saveMainInstitutionProfile(data) {
   );
   const email = String(input.officialEmail || '').trim().toLowerCase();
 
-  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
     throw new Error('Email resmi institusi tidak valid.');
   }
 
@@ -209,4 +209,15 @@ function countRowsByStatus_(sheet, statusColumn, expectedStatus) {
   return values.slice(1).filter(function(row) {
     return String(row[index]).toLowerCase() === expectedStatus;
   }).length;
+}
+
+
+/**
+ * Pemeriksaan baca-saja untuk menampilkan ringkasan Database Utama di Execution log.
+ * Jalankan fungsi ini dari Apps Script Editor saat verifikasi.
+ */
+function testMainDatabaseOverview() {
+  const overview = getMainDatabaseOverview();
+  Logger.log(JSON.stringify(overview, null, 2));
+  return overview;
 }
