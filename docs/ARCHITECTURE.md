@@ -17,3 +17,14 @@ Pembuatan file di Drive mengikuti identitas efektif eksekusi Apps Script. Jika h
 ## Data sensitif
 
 Jangan menyimpan PIN plaintext, password, access token, API key, atau rahasia deployment di GitHub. Gunakan Script Properties dan hashing PIN yang sesuai.
+
+
+## Alur pengembangan melalui browser
+
+1. Simpan dan tinjau kode sumber di GitHub Web.
+2. Salin file yang diperlukan dari GitHub ke Apps Script Editor.
+3. Uji fungsi di Apps Script Editor.
+4. Deploy web app dari menu Deploy di Apps Script Editor.
+5. Setelah perubahan diuji, perbarui sumber kode di GitHub Web.
+
+Pengembangan standar tidak mensyaratkan instalasi Git, Node.js, VS Code, atau clasp. Sinkronisasi antara GitHub dan Apps Script Editor dilakukan secara manual dan harus diperiksa setelah setiap perubahan.
