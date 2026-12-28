@@ -19,7 +19,7 @@ function doGet() {
  * @param {string} filename HTML file name without extension.
  * @return {string}
  */
-function include(filename) {
+function include_(filename) {
   if (typeof filename !== 'string' || !/^[A-Za-z0-9_-]+$/.test(filename)) {
     throw new Error('Nama file HTML tidak valid.');
   }
