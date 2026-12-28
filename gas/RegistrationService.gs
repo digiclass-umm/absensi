@@ -17,6 +17,8 @@ const REGISTRATION_CONFIG = Object.freeze({
   CODE_TTL_MINUTES: 15,
   MAX_VERIFICATION_ATTEMPTS: 5,
   RESEND_COOLDOWN_SECONDS: 60,
+  MAX_EMAIL_SENDS_PER_HOUR: 3,
+  PROVISIONING_RETRY_COOLDOWN_MINUTES: 15,
   REGISTRATION_STATUS_PENDING: 'pending_verification',
   REGISTRATION_STATUS_PROVISIONING: 'provisioning',
   REGISTRATION_STATUS_ACTIVE: 'active',
@@ -30,7 +32,9 @@ const REGISTRATION_EXTRA_COLUMNS = Object.freeze([
   'verifikasi_kedaluwarsa',
   'percobaan_verifikasi',
   'terverifikasi_pada',
-  'spreadsheet_id'
+  'spreadsheet_id',
+  'kode_verifikasi_versi_hash',
+  'percobaan_diblokir_sampai'
 ]);
 
 /**
@@ -69,14 +73,19 @@ function submitClassRegistration(formData) {
 
     cooldownKey = 'DIGICLASS_REG_' + digestRegistrationValue_(input.email);
     const cache = CacheService.getScriptCache();
+    const hourlyKey = 'DIGICLASS_REG_HOURLY_' + digestRegistrationValue_(input.email);
     if (cache.get(cooldownKey)) {
       return errorResponse_('Permintaan verifikasi untuk email ini baru saja dikirim. Tunggu satu menit sebelum mencoba lagi.');
+    }
+    const hourlySends = Number(cache.get(hourlyKey) || 0);
+    if (hourlySends >= REGISTRATION_CONFIG.MAX_EMAIL_SENDS_PER_HOUR) {
+      return errorResponse_('Batas pengiriman kode untuk email ini telah tercapai. Coba kembali setelah satu jam.');
     }
 
     registrationId = Utilities.getUuid();
     const verificationCode = createRegistrationVerificationCode_();
     const verificationSalt = Utilities.getUuid();
-    const verificationHash = hashRegistrationCode_(verificationCode, verificationSalt);
+    const verificationHash = hashRegistrationCode_(verificationCode, verificationSalt, 2);
     const now = new Date();
     const expiresAt = new Date(now.getTime() +
       REGISTRATION_CONFIG.CODE_TTL_MINUTES * 60 * 1000);
@@ -99,14 +108,17 @@ function submitClassRegistration(formData) {
       verifikasi_kedaluwarsa: expiresAt,
       percobaan_verifikasi: 0,
       terverifikasi_pada: '',
-      spreadsheet_id: ''
+      spreadsheet_id: '',
+      kode_verifikasi_versi_hash: 2,
+      percobaan_diblokir_sampai: ''
     };
 
     appendObjectRow_(registrationSheet, row);
-    cache.put(cooldownKey, '1', REGISTRATION_CONFIG.RESEND_COOLDOWN_SECONDS);
 
     try {
       sendClassRegistrationVerificationEmail_(input, verificationCode);
+      cache.put(cooldownKey, '1', REGISTRATION_CONFIG.RESEND_COOLDOWN_SECONDS);
+      cache.put(hourlyKey, String(hourlySends + 1), 3600);
     } catch (mailError) {
       updateRegistrationRow_(registrationSheet, registrationId, {
         status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
@@ -193,26 +205,37 @@ function verifyClassRegistration(verificationData) {
       return errorResponse_('Permohonan ini tidak dapat diverifikasi. Silakan hubungi pengelola DIGICLASS.');
     }
 
-    // Status aktif hanya perlu dikonfirmasi setelah kode cocok. Untuk permohonan
-    // yang belum aktif, batas percobaan diperiksa sebelum validasi kode.
-    const attempts = Number(registration.percobaan_verifikasi || 0);
-
+    // Pending dikunci permanen setelah lima kesalahan. Provisioning memakai
+    // jeda 15 menit yang tersimpan di sheet agar pemulihan tidak buntu.
+    let attempts = Number(registration.percobaan_verifikasi || 0);
     if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE &&
         attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-      // Jangan mengubah status provisioning menjadi failed: database kelas
-      // mungkin sudah dibuat dan harus tetap dapat dipulihkan oleh pengelola.
       if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
         updateRegistrationRow_(registrationSheet, registrationId, {
           status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
           tahap_provisioning: 'batas_percobaan_verifikasi',
           diperbarui_pada: new Date()
         });
+        return errorResponse_('Batas lima percobaan kode verifikasi telah tercapai. Ajukan pendaftaran baru.');
       }
-      return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Hubungi pengelola DIGICLASS untuk pemeriksaan permohonan.');
+
+      const blockedUntil = registration.percobaan_diblokir_sampai
+        ? new Date(registration.percobaan_diblokir_sampai)
+        : null;
+      if (blockedUntil && !isNaN(blockedUntil.getTime()) && blockedUntil.getTime() > Date.now()) {
+        return errorResponse_('Percobaan pemulihan sementara dibatasi. Silakan coba kembali setelah jeda keamanan berakhir.');
+      }
+      attempts = 0;
+      updateRegistrationRow_(registrationSheet, registrationId, {
+        percobaan_verifikasi: 0,
+        percobaan_diblokir_sampai: '',
+        diperbarui_pada: new Date()
+      });
     }
 
+    const hashVersion = Number(registration.kode_verifikasi_versi_hash || 1);
     const expectedHash = String(registration.kode_verifikasi_hash || '');
-    const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt);
+    const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt, hashVersion);
 
     if (!expectedHash || !constantTimeStringEquals_(expectedHash, actualHash)) {
       if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
@@ -223,17 +246,34 @@ function verifyClassRegistration(verificationData) {
             registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
             ? REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED
             : registration.status,
-          tahap_provisioning: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+          tahap_provisioning: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
+            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
             ? 'batas_percobaan_verifikasi'
             : registration.tahap_provisioning,
+          percobaan_diblokir_sampai: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
+            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING
+            ? new Date(Date.now() + REGISTRATION_CONFIG.PROVISIONING_RETRY_COOLDOWN_MINUTES * 60 * 1000)
+            : registration.percobaan_diblokir_sampai,
           diperbarui_pada: new Date()
         });
 
         if (nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-          return errorResponse_('Batas lima percobaan kode verifikasi telah tercapai. Permohonan dikunci; hubungi pengelola DIGICLASS.');
+          return errorResponse_(registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
+            ? 'Batas lima percobaan kode verifikasi telah tercapai. Ajukan pendaftaran baru.'
+            : 'Batas lima percobaan pemulihan tercapai. Silakan coba kembali setelah 15 menit.');
         }
       }
       return errorResponse_('Kode verifikasi tidak sesuai.');
+    }
+
+    // Setelah kode lama yang valid berhasil dipakai, tingkatkan hash legacy
+    // ke HMAC-SHA-256 tanpa membatalkan permohonan yang sudah berjalan.
+    if (hashVersion < 2) {
+      updateRegistrationRow_(registrationSheet, registrationId, {
+        kode_verifikasi_hash: hashRegistrationCode_(code, registration.kode_verifikasi_salt, 2),
+        kode_verifikasi_versi_hash: 2,
+        diperbarui_pada: new Date()
+      });
     }
 
     if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
@@ -611,14 +651,36 @@ function createRegistrationVerificationCode_() {
   return digits.substring(0, 6);
 }
 
-/** Hash kode dengan salt unik; kode asli tidak disimpan. */
-function hashRegistrationCode_(code, salt) {
-  const bytes = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
+/** Hash versi 1 untuk kompatibilitas; versi 2 memakai secret server-side. */
+function hashRegistrationCode_(code, salt, version) {
+  if (Number(version || 1) < 2) {
+    const legacyBytes = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      String(salt) + ':' + String(code),
+      Utilities.Charset.UTF_8
+    );
+    return Utilities.base64Encode(legacyBytes);
+  }
+
+  const secret = getRegistrationHashSecret_();
+  const signature = Utilities.computeHmacSha256Signature(
     String(salt) + ':' + String(code),
+    secret,
     Utilities.Charset.UTF_8
   );
-  return Utilities.base64Encode(bytes);
+  return Utilities.base64Encode(signature);
+}
+
+/** Secret HMAC disimpan hanya di Script Properties, tidak di Spreadsheet. */
+function getRegistrationHashSecret_() {
+  const properties = PropertiesService.getScriptProperties();
+  const key = 'DIGICLASS_REGISTRATION_HASH_SECRET_V2';
+  let secret = properties.getProperty(key);
+  if (!secret) {
+    secret = Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid();
+    properties.setProperty(key, secret);
+  }
+  return secret;
 }
 
 function digestRegistrationValue_(value) {
