@@ -105,9 +105,10 @@ function createClassDatabase_(classInfo) {
     }
 
     const registry = spreadsheet.getSheetByName('MasterRegistry');
-    if (registry && registry.getLastRow() > 1) {
-      assertClassDatabaseIdentity_(registry, info);
+    if (!registry || registry.getLastRow() < 2) {
+      throw new Error('MasterRegistry database kelas lama tidak lengkap. Pemulihan otomatis dihentikan; diperlukan pemeriksaan manual.');
     }
+    assertClassDatabaseIdentity_(registry, info);
   } else {
     spreadsheet = SpreadsheetApp.create('DIGICLASS - ' + info.className);
     createdNow = true;
@@ -147,9 +148,16 @@ function getClassDatabasePropertyKey_(classId) {
 
 /** Pastikan database yang akan dilanjutkan benar-benar milik class_id ini. */
 function assertClassDatabaseIdentity_(registrySheet, info) {
-  const values = registrySheet.getRange(1, 1, registrySheet.getLastRow(), 2).getDisplayValues();
-  const metadata = {};
+  if (!registrySheet || registrySheet.getLastRow() < 2 || registrySheet.getLastColumn() < 2) {
+    throw new Error('MasterRegistry tidak tersedia atau belum lengkap.');
+  }
 
+  const values = registrySheet.getRange(1, 1, registrySheet.getLastRow(), 2).getDisplayValues();
+  if (values[0][0] !== 'key' || values[0][1] !== 'value') {
+    throw new Error('Header MasterRegistry tidak sesuai.');
+  }
+
+  const metadata = {};
   for (let i = 1; i < values.length; i++) {
     const key = String(values[i][0] || '').trim();
     if (!key) continue;
@@ -159,20 +167,32 @@ function assertClassDatabaseIdentity_(registrySheet, info) {
     metadata[key] = String(values[i][1] || '').trim();
   }
 
-  if (metadata.class_id && metadata.class_id !== info.classId) {
-    throw new Error('class_id pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+  const required = ['class_id', 'class_code', 'class_name', 'department_id', 'schema_version', 'status'];
+  required.forEach(function(key) {
+    if (!metadata[key]) {
+      throw new Error('Metadata wajib ' + key + ' tidak ditemukan pada MasterRegistry.');
+    }
+  });
+
+  const expected = {
+    class_id: info.classId,
+    class_code: info.classCode,
+    class_name: info.className,
+    department_id: info.departmentId
+  };
+  Object.keys(expected).forEach(function(key) {
+    if (metadata[key] !== String(expected[key])) {
+      throw new Error('Metadata ' + key + ' pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+    }
+  });
+
+  if (metadata.schema_version !== CLASS_DATABASE_SCHEMA_VERSION) {
+    throw new Error('Versi skema Database Kelas tidak didukung. Diperlukan migrasi terkendali.');
   }
-  if (metadata.class_code && metadata.class_code !== info.classCode) {
-    throw new Error('Kode kelas pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
-  }
-  if (metadata.class_name && metadata.class_name !== info.className) {
-    throw new Error('Nama kelas pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
-  }
-  if (metadata.department_id && metadata.department_id !== info.departmentId) {
-    throw new Error('Jurusan pada MasterRegistry tidak cocok. Database tidak akan digunakan.');
+  if (['provisioning', 'active', 'nonaktif'].indexOf(metadata.status) === -1) {
+    throw new Error('Status Database Kelas pada MasterRegistry tidak valid.');
   }
 }
-
 /**
  * Validasi data kelas dari proses backend; tidak menerima Spreadsheet ID.
  * @param {*} classInfo
@@ -298,4 +318,75 @@ function writeClassDatabaseRegistry_(spreadsheet, info) {
   }
 
   sheet.autoResizeColumns(1, 2);
+}
+
+
+/**
+ * Mengubah status database kelas hanya setelah identitas Script Properties
+ * dan MasterRegistry berhasil dicocokkan secara ketat.
+ * @param {string} spreadsheetId
+ * @param {'provisioning'|'active'|'nonaktif'} status
+ */
+function setClassDatabaseStatus_(spreadsheetId, status) {
+  const targetStatus = validateEnum_(status, ['provisioning', 'active', 'nonaktif'], 'Status Database Kelas');
+  const id = String(spreadsheetId || '').trim();
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(id)) {
+    throw new Error('Spreadsheet ID Database Kelas tidak valid.');
+  }
+
+  const properties = PropertiesService.getScriptProperties().getProperties();
+  const matchingKeys = Object.keys(properties).filter(function(key) {
+    return key.indexOf('DIGICLASS_CLASS_DB_') === 0 && properties[key] === id;
+  });
+  if (matchingKeys.length !== 1) {
+    throw new Error('Spreadsheet ID harus terhubung tepat dengan satu class_id pada Script Properties.');
+  }
+
+  const classId = matchingKeys[0].substring('DIGICLASS_CLASS_DB_'.length);
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(classId)) {
+    throw new Error('class_id pada Script Properties tidak valid.');
+  }
+
+  const spreadsheet = SpreadsheetApp.openById(id);
+  const registry = spreadsheet.getSheetByName('MasterRegistry');
+  if (!registry) throw new Error('MasterRegistry tidak ditemukan.');
+  const metadata = readClassDatabaseRegistry_(registry);
+  assertClassDatabaseIdentity_(registry, {
+    classId: classId,
+    classCode: metadata.class_code,
+    className: metadata.class_name,
+    departmentId: metadata.department_id
+  });
+
+  const values = registry.getRange(1, 1, registry.getLastRow(), 2).getDisplayValues();
+  let statusRow = 0;
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() === 'status') {
+      statusRow = i + 1;
+      break;
+    }
+  }
+  if (!statusRow) throw new Error('Metadata status tidak ditemukan pada MasterRegistry.');
+  registry.getRange(statusRow, 2).setValue(targetStatus);
+}
+
+/** Membaca metadata MasterRegistry dan menolak key duplikat. */
+function readClassDatabaseRegistry_(registrySheet) {
+  if (!registrySheet || registrySheet.getLastRow() < 2) {
+    throw new Error('MasterRegistry belum memiliki metadata.');
+  }
+  const values = registrySheet.getRange(1, 1, registrySheet.getLastRow(), 2).getDisplayValues();
+  if (values[0][0] !== 'key' || values[0][1] !== 'value') {
+    throw new Error('Header MasterRegistry tidak sesuai.');
+  }
+  const metadata = {};
+  for (let i = 1; i < values.length; i++) {
+    const key = String(values[i][0] || '').trim();
+    if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(metadata, key)) {
+      throw new Error('MasterRegistry memiliki metadata duplikat: ' + key);
+    }
+    metadata[key] = String(values[i][1] || '').trim();
+  }
+  return metadata;
 }
