@@ -444,17 +444,34 @@ function findActiveDepartment_(mainDb, departmentId) {
 
 /** Cek kode kelas terhadap permohonan yang masih berlaku dan direktori kelas. */
 function classCodeExists_(registrationSheet, directorySheet, classCode) {
-  const registrationRows = registrationSheet.getDataRange().getDisplayValues();
+  const registrationRows = registrationSheet.getDataRange().getValues();
   if (registrationRows.length > 1) {
     const headers = registrationRows[0];
     const codeIndex = headers.indexOf('kode_kelas');
     const statusIndex = headers.indexOf('status');
+    const expiryIndex = headers.indexOf('verifikasi_kedaluwarsa');
+
     for (let i = 1; i < registrationRows.length; i++) {
-      const status = registrationRows[i][statusIndex];
-      if (registrationRows[i][codeIndex] === classCode &&
-          status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED) {
-        return true;
+      const rowCode = String(registrationRows[i][codeIndex] || '').trim().toUpperCase();
+      const status = String(registrationRows[i][statusIndex] || '');
+      if (rowCode !== String(classCode).toUpperCase() ||
+          status === REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED) {
+        continue;
       }
+
+      // Permohonan pending yang sudah kedaluwarsa tidak lagi mengunci kode.
+      // Provisioning tetap mengunci kode karena email sudah diverifikasi.
+      if (status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING &&
+          expiryIndex >= 0) {
+        const expiryValue = registrationRows[i][expiryIndex];
+        const expiry = expiryValue instanceof Date
+          ? expiryValue
+          : new Date(expiryValue);
+        if (!expiryValue || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
+          continue;
+        }
+      }
+      return true;
     }
   }
 
@@ -464,7 +481,7 @@ function classCodeExists_(registrationSheet, directorySheet, classCode) {
     const codeIndex = headers.indexOf('kode_kelas');
     const statusIndex = headers.indexOf('status');
     for (let i = 1; i < directoryRows.length; i++) {
-      if (directoryRows[i][codeIndex] === classCode &&
+      if (String(directoryRows[i][codeIndex] || '').trim().toUpperCase() === String(classCode).toUpperCase() &&
           String(directoryRows[i][statusIndex]).toLowerCase() !== 'nonaktif') {
         return true;
       }
@@ -713,16 +730,26 @@ function createInitialClassAdmin_(spreadsheetId, admin) {
   const userIdIndex = headers.indexOf('user_id');
   const emailIndex = headers.indexOf('email');
   const roleIndex = headers.indexOf('peran');
+  let matchedRow = 0;
 
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][userIdIndex]) === admin.userId) {
-      if (String(values[i][emailIndex]).toLowerCase() !== admin.email.toLowerCase() ||
-          String(values[i][roleIndex]).toLowerCase() !== 'admin') {
-        throw new Error('Keanggotaan user yang ditemukan tidak cocok dengan Admin awal.');
-      }
-      // Sudah dibuat pada eksekusi sebelumnya: jangan menimpa PIN atau status.
-      return;
+    const existingUserId = String(values[i][userIdIndex] || '').trim();
+    const existingEmail = String(values[i][emailIndex] || '').trim().toLowerCase();
+    const sameUser = existingUserId === admin.userId;
+    const sameEmail = existingEmail === admin.email.toLowerCase();
+
+    if (!sameUser && !sameEmail) continue;
+    if (!sameUser || !sameEmail ||
+        String(values[i][roleIndex]).toLowerCase() !== 'admin') {
+      throw new Error('User ID atau email Admin awal sudah terhubung dengan keanggotaan yang berbeda.');
     }
+    if (matchedRow) throw new Error('Keanggotaan Admin awal ditemukan lebih dari satu kali.');
+    matchedRow = i + 1;
+  }
+
+  if (matchedRow) {
+    // Sudah dibuat pada eksekusi sebelumnya: jangan menimpa PIN atau status.
+    return;
   }
 
   appendObjectRow_(sheet, {
