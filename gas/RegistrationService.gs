@@ -171,7 +171,7 @@ function verifyClassRegistration(verificationData) {
     if (!/^[A-Za-z0-9-]{20,80}$/.test(registrationId)) {
       return errorResponse_('Permohonan pendaftaran tidak valid.');
     }
-    if (!/^\\d{6}$/.test(code)) {
+    if (!/^\d{6}$/.test(code)) {
       return errorResponse_('Masukkan kode verifikasi enam digit.');
     }
 
