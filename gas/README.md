@@ -1,36 +1,44 @@
 # Struktur Backend Google Apps Script
 
-Semua file di direktori ini merupakan sumber kode untuk proyek Apps Script.
+Direktori ini berisi sumber kode satu aplikasi DIGICLASS yang melayani banyak kelas.
 
-## Struktur yang ditetapkan
+## Struktur file
 
 | File | Tanggung jawab |
 |---|---|
 | Code.gs | Entry point: doGet dan include |
 | Config.gs | Konfigurasi aplikasi dan Script Properties |
-| Database.gs | Inisialisasi Spreadsheet kelas, MasterRegistry, dan skema sheet |
-| Auth.gs | Login, logout, PIN, dan sesi |
-| AccessControl.gs | Validasi role, class context, dan izin operasi |
-| UserService.gs | Operasi pengguna admin, dosen, mahasiswa |
-| AcademicService.gs | Mata kuliah, SKS, jadwal, pengajar, ruangan |
-| AttendanceService.gs | Sesi presensi, QR, validasi dan pencatatan kehadiran |
-| ContentService.gs | Materi, tugas, kuis, informasi, kalender |
-| Utils.gs | Validasi umum, respons, dan penanganan error |
-| Index.html | Entry point antarmuka web yang disajikan GAS |
-| Setup.html | Form first-use untuk menyiapkan database kelas |
+| Utils.gs | Validasi umum, respons, logging aman, dan penanganan error |
+| MainDatabase.gs | Skema dan inisialisasi Database Utama |
+| ClassDatabase.gs | Skema dan provisioning Database Jurusan/Kelas |
+| RegistrationService.gs | Pendaftaran kelas terbuka, verifikasi, dan provisioning terkoordinasi |
+| Auth.gs | Autentikasi, logout, PIN/password, dan sesi |
+| AccessControl.gs | Resolusi tenant, validasi role, dan izin operasi |
+| UserService.gs | Pengelolaan Admin, Dosen, dan Mahasiswa |
+| AcademicService.gs | Mata kuliah, SKS, jadwal, pengajar, dan ruangan |
+| AttendanceService.gs | Sesi presensi, QR, validasi lokasi, dan pencatatan kehadiran |
+| ContentService.gs | Materi, tugas, kuis, informasi, dan kalender |
+| Index.html | Entry point antarmuka web |
+| Setup.html | Antarmuka setup internal yang dibatasi, bukan pendaftaran kelas publik |
 
-## Aturan implementasi
+## Prinsip arsitektur
 
-- Satu codebase melayani banyak kelas.
-- Satu kelas menggunakan satu Spreadsheet database.
-- Metadata registry kelas disimpan di dalam Spreadsheet kelas itu sendiri.
-- Backend tidak boleh mempercayai class_id atau role yang hanya dikirim browser.
-- PIN dan rahasia tidak boleh disimpan dalam plaintext atau di-commit ke GitHub.
-- Code.gs dijaga tetap ringkas; logika bisnis berada di file service.
-- Semua operasi Spreadsheet menggunakan validasi dan akses batch bila memungkinkan.
-- Inisialisasi database harus dijalankan oleh akun Google pengelola yang sesuai. Untuk membuat file di Drive pengelola saat melalui web app, deployment harus menggunakan identitas pengguna yang mengakses.
-- Inisialisasi tidak boleh menghapus atau menimpa header/data yang sudah ada dan tidak sesuai skema.
+- Satu deployment dan satu backend melayani semua kelas.
+- Database Utama menyimpan data global dan direktori Spreadsheet kelas.
+- Satu kelas menggunakan satu Spreadsheet database operasional.
+- Spreadsheet ID tenant hanya dibaca dari Database Utama oleh backend.
+- Setiap operasi harus memvalidasi sesi, akun, keanggotaan kelas, peran, dan izin di server.
+- Jangan mempercayai identitas atau role yang dikirim browser.
+- Code.gs dijaga ringkas; logika bisnis berada pada file service.
+- PIN/password tidak boleh disimpan dalam plaintext.
+- Jangan menghapus atau menimpa data/header lama yang tidak sesuai skema.
+
+## Deployment dan identitas
+
+Deployment produksi direncanakan menggunakan identitas pemilik aplikasi agar satu backend dapat membuat dan mengelola Database Utama serta Database Kelas. Spreadsheet yang dibuat akan berada di Drive akun pemilik aplikasi; peran Admin kelas adalah peran aplikasi, bukan kepemilikan Drive.
+
+Sebelum deployment dibuka untuk umum, sistem harus memiliki verifikasi identitas/email, autentikasi, sesi server-side, proteksi pendaftaran ganda, dan isolasi tenant yang sudah diuji. Session.getActiveUser() tidak boleh dianggap selalu mengembalikan email pengguna pada web app publik.
 
 ## Workflow browser-only
 
-GitHub Web adalah sumber kode utama. File dari direktori ini dipindahkan ke Apps Script Editor melalui browser. Pengujian dan deployment dilakukan dari Apps Script Editor. Sinkronisasi tidak otomatis; setiap perubahan harus disalin dan diverifikasi secara manual.
+GitHub Web adalah sumber kode utama. Salin file dari GitHub ke Apps Script Editor melalui browser. Pengujian dan deployment dilakukan di Apps Script Editor. Sinkronisasi tidak otomatis; periksa setiap file setelah penyalinan. Jangan menggunakan clasp atau tool lokal tanpa persetujuan pengguna.
