@@ -234,7 +234,7 @@ function appendAuditLog_(eventName, details, context) {
     const row = new Array(headers.length).fill('');
     const record = {
       log_id: Utilities.getUuid(),
-      aktor_user_id: normalizeText_(meta.actorUserId || source.actorUserId || source.aktor_user_id || ''),
+      aktor_user_id: sanitizeLogString_(normalizeText_(meta.actorUserId || source.actorUserId || source.aktor_user_id || '')),
       aksi: sanitizeLogString_(eventName || 'unknown'),
       entitas: sanitizeLogString_(meta.entity || source.entity || ''),
       entitas_id: sanitizeLogString_(meta.entityId || source.entityId || ''),
