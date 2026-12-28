@@ -19,8 +19,10 @@ const REGISTRATION_CONFIG = Object.freeze({
   RESEND_COOLDOWN_SECONDS: 60,
   MAX_EMAIL_SENDS_PER_HOUR: 3,
   PROVISIONING_RETRY_COOLDOWN_MINUTES: 15,
+  PROVISIONING_RECOVERY_TTL_HOURS: 24,
   REGISTRATION_STATUS_PENDING: 'pending_verification',
   REGISTRATION_STATUS_PROVISIONING: 'provisioning',
+  REGISTRATION_STATUS_RECOVERY_REQUIRED: 'recovery_required',
   REGISTRATION_STATUS_ACTIVE: 'active',
   REGISTRATION_STATUS_FAILED: 'failed'
 });
@@ -34,7 +36,8 @@ const REGISTRATION_EXTRA_COLUMNS = Object.freeze([
   'terverifikasi_pada',
   'spreadsheet_id',
   'kode_verifikasi_versi_hash',
-  'percobaan_diblokir_sampai'
+  'percobaan_diblokir_sampai',
+  'batas_pemulihan_provisioning'
 ]);
 
 /**
@@ -57,7 +60,7 @@ function submitClassRegistration(formData) {
   try {
     const input = validateClassRegistrationInput_(formData);
     const mainDb = getMainDatabase_();
-    ensureRegistrationColumns_(mainDb);
+    assertRegistrationColumns_(mainDb);
 
     const department = findActiveDepartment_(mainDb, input.departmentId);
     if (!department) {
@@ -166,236 +169,173 @@ function submitClassRegistration(formData) {
  */
 function verifyClassRegistration(verificationData) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) {
-    return errorResponse_('Proses verifikasi lain sedang berjalan. Silakan coba kembali.');
-  }
-
+  if (!lock.tryLock(30000)) return errorResponse_('Proses verifikasi lain sedang berjalan. Silakan coba kembali.');
   let registrationId = '';
-
   try {
-    registrationId = String(
-      verificationData && verificationData.registrationId || ''
-    ).trim();
-    const code = String(
-      verificationData && verificationData.verificationCode || ''
-    ).trim();
-
-    if (!/^[A-Za-z0-9-]{20,80}$/.test(registrationId)) {
-      return errorResponse_('Permohonan pendaftaran tidak valid.');
-    }
-    if (!/^\d{6}$/.test(code)) {
-      return errorResponse_('Masukkan kode verifikasi enam digit.');
-    }
+    registrationId = normalizeText_(verificationData && verificationData.registrationId || '');
+    const code = normalizeText_(verificationData && verificationData.verificationCode || '');
+    if (!/^[A-Za-z0-9-]{20,80}$/.test(registrationId)) return errorResponse_('Permohonan pendaftaran tidak valid.');
 
     const mainDb = getMainDatabase_();
-    ensureRegistrationColumns_(mainDb);
+    assertRegistrationColumns_(mainDb);
     const registrationSheet = mainDb.getSheetByName('RegistrasiKelas');
     const registration = findRegistrationById_(registrationSheet, registrationId);
+    if (!registration) return errorResponse_('Permohonan pendaftaran tidak ditemukan.');
 
-    if (!registration) {
-      return errorResponse_('Permohonan pendaftaran tidak ditemukan.');
+    if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
+      return successResponse_({ status: 'active', classCode: registration.kode_kelas,
+        message: 'Pendaftaran kelas ini sudah berhasil diverifikasi.' });
     }
-
-    const allowedStatuses = [
-      REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING,
-      REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
-      REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE
-    ];
+    if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_RECOVERY_REQUIRED) {
+      return errorResponse_('Pemulihan registrasi memerlukan pemeriksaan manual oleh pengelola DIGICLASS.');
+    }
+    const allowedStatuses = [REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING, REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING];
     if (allowedStatuses.indexOf(String(registration.status)) === -1) {
       return errorResponse_('Permohonan ini tidak dapat diverifikasi. Silakan hubungi pengelola DIGICLASS.');
     }
+    if (!/^\d{6}$/.test(code)) return errorResponse_('Masukkan kode verifikasi enam digit.');
 
-    // Pending dikunci permanen setelah lima kesalahan. Provisioning memakai
-    // jeda 15 menit yang tersimpan di sheet agar pemulihan tidak buntu.
+    if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
+      const expiry = registration.verifikasi_kedaluwarsa instanceof Date
+        ? registration.verifikasi_kedaluwarsa : new Date(registration.verifikasi_kedaluwarsa);
+      if (!registration.verifikasi_kedaluwarsa || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
+          tahap_provisioning: 'kode_verifikasi_kedaluwarsa', diperbarui_pada: new Date()
+        });
+        return errorResponse_('Kode verifikasi sudah kedaluwarsa. Silakan ajukan pendaftaran baru.');
+      }
+    } else {
+      const deadline = registration.batas_pemulihan_provisioning instanceof Date
+        ? registration.batas_pemulihan_provisioning : new Date(registration.batas_pemulihan_provisioning);
+      if (!registration.batas_pemulihan_provisioning || isNaN(deadline.getTime()) || deadline.getTime() < Date.now()) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_RECOVERY_REQUIRED,
+          tahap_provisioning: 'batas_pemulihan_terlewati_atau_tidak_tersedia', diperbarui_pada: new Date()
+        });
+        return errorResponse_('Batas pemulihan provisioning telah berakhir atau belum tersedia. Diperlukan pemeriksaan manual.');
+      }
+    }
+
     let attempts = Number(registration.percobaan_verifikasi || 0);
-    if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE &&
-        attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
+    if (attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
+      const blockedUntil = registration.percobaan_diblokir_sampai ? new Date(registration.percobaan_diblokir_sampai) : null;
+      if (blockedUntil && !isNaN(blockedUntil.getTime()) && blockedUntil.getTime() > Date.now()) {
+        return errorResponse_('Percobaan verifikasi sementara dibatasi. Silakan coba kembali setelah jeda keamanan berakhir.');
+      }
       if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
         updateRegistrationRow_(registrationSheet, registrationId, {
           status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-          tahap_provisioning: 'batas_percobaan_verifikasi',
-          diperbarui_pada: new Date()
+          tahap_provisioning: 'batas_percobaan_verifikasi', diperbarui_pada: new Date()
         });
         return errorResponse_('Batas lima percobaan kode verifikasi telah tercapai. Ajukan pendaftaran baru.');
       }
-
-      const blockedUntil = registration.percobaan_diblokir_sampai
-        ? new Date(registration.percobaan_diblokir_sampai)
-        : null;
-      if (blockedUntil && !isNaN(blockedUntil.getTime()) && blockedUntil.getTime() > Date.now()) {
-        return errorResponse_('Percobaan pemulihan sementara dibatasi. Silakan coba kembali setelah jeda keamanan berakhir.');
-      }
       attempts = 0;
       updateRegistrationRow_(registrationSheet, registrationId, {
-        percobaan_verifikasi: 0,
-        percobaan_diblokir_sampai: '',
-        diperbarui_pada: new Date()
+        percobaan_verifikasi: 0, percobaan_diblokir_sampai: '', diperbarui_pada: new Date()
       });
     }
 
     const hashVersion = Number(registration.kode_verifikasi_versi_hash || 1);
     const expectedHash = String(registration.kode_verifikasi_hash || '');
     const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt, hashVersion);
-
     if (!expectedHash || !constantTimeStringEquals_(expectedHash, actualHash)) {
-      if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
-        const nextAttempts = attempts + 1;
-        updateRegistrationRow_(registrationSheet, registrationId, {
-          percobaan_verifikasi: nextAttempts,
-          status: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
-            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
-            ? REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED
-            : registration.status,
-          tahap_provisioning: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
-            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
-            ? 'batas_percobaan_verifikasi'
-            : registration.tahap_provisioning,
-          percobaan_diblokir_sampai: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
-            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING
-            ? new Date(Date.now() + REGISTRATION_CONFIG.PROVISIONING_RETRY_COOLDOWN_MINUTES * 60 * 1000)
-            : registration.percobaan_diblokir_sampai,
-          diperbarui_pada: new Date()
-        });
-
-        if (nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-          return errorResponse_(registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
-            ? 'Batas lima percobaan kode verifikasi telah tercapai. Ajukan pendaftaran baru.'
-            : 'Batas lima percobaan pemulihan tercapai. Silakan coba kembali setelah 15 menit.');
-        }
+      const nextAttempts = attempts + 1;
+      const isPending = registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING;
+      const blockUntil = !isPending && nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+        ? new Date(Date.now() + REGISTRATION_CONFIG.PROVISIONING_RETRY_COOLDOWN_MINUTES * 60 * 1000)
+        : registration.percobaan_diblokir_sampai;
+      updateRegistrationRow_(registrationSheet, registrationId, {
+        percobaan_verifikasi: nextAttempts,
+        status: isPending && nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+          ? REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED : registration.status,
+        tahap_provisioning: isPending && nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+          ? 'batas_percobaan_verifikasi' : registration.tahap_provisioning,
+        percobaan_diblokir_sampai: blockUntil, diperbarui_pada: new Date()
+      });
+      if (nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
+        return errorResponse_(isPending
+          ? 'Batas lima percobaan kode verifikasi telah tercapai. Ajukan pendaftaran baru.'
+          : 'Batas lima percobaan pemulihan tercapai. Silakan coba kembali setelah 15 menit.');
       }
       return errorResponse_('Kode verifikasi tidak sesuai.');
     }
 
-    // Setelah kode lama yang valid berhasil dipakai, tingkatkan hash legacy
-    // ke HMAC-SHA-256 tanpa membatalkan permohonan yang sudah berjalan.
     if (hashVersion < 2) {
       updateRegistrationRow_(registrationSheet, registrationId, {
         kode_verifikasi_hash: hashRegistrationCode_(code, registration.kode_verifikasi_salt, 2),
-        kode_verifikasi_versi_hash: 2,
-        diperbarui_pada: new Date()
-      });
-    }
-
-    if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
-      return successResponse_({
-        status: 'active',
-        classCode: registration.kode_kelas,
-        message: 'Pendaftaran kelas ini sudah berhasil diverifikasi.'
+        kode_verifikasi_versi_hash: 2, diperbarui_pada: new Date()
       });
     }
 
     let classId = String(registration.class_id || '').trim();
-
     if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
-      const expiry = new Date(registration.verifikasi_kedaluwarsa);
-      if (!expiry || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
-        updateRegistrationRow_(registrationSheet, registrationId, {
-          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-          tahap_provisioning: 'kode_verifikasi_kedaluwarsa',
-          diperbarui_pada: new Date()
-        });
-        return errorResponse_('Kode verifikasi sudah kedaluwarsa. Silakan ajukan pendaftaran baru.');
-      }
-
-      // Buat class_id hanya sekali. Jika sudah tersimpan akibat eksekusi
-      // parsial, jangan menggantinya dengan UUID baru.
+      const department = findActiveDepartment_(mainDb, String(registration.jurusan_id || '').trim());
+      if (!department) return errorResponse_('Jurusan tidak aktif atau tidak ditemukan. Registrasi belum dapat diproses.');
       if (!classId) classId = Utilities.getUuid();
+      const deadline = new Date(Date.now() + REGISTRATION_CONFIG.PROVISIONING_RECOVERY_TTL_HOURS * 60 * 60 * 1000);
       updateRegistrationRow_(registrationSheet, registrationId, {
-        class_id: classId,
-        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
-        tahap_provisioning: 'membuat_database_kelas',
-        terverifikasi_pada: new Date(),
-        diperbarui_pada: new Date()
+        class_id: classId, status: REGISTRATION_CONFIG.REGISTRATION_STATUS_PROVISIONING,
+        tahap_provisioning: 'membuat_database_kelas', terverifikasi_pada: new Date(),
+        batas_pemulihan_provisioning: deadline, diperbarui_pada: new Date()
       });
     } else if (!/^[A-Za-z0-9-]{20,80}$/.test(classId)) {
       throw new Error('Permohonan berstatus provisioning tetapi class_id tidak valid. Perlu pemeriksaan manual.');
     }
 
-    const classInfo = {
-      classId: classId,
-      classCode: String(registration.kode_kelas),
-      className: String(registration.nama_kelas),
-      departmentId: String(registration.jurusan_id)
-    };
+    const departmentBeforeProvisioning = findActiveDepartment_(mainDb, String(registration.jurusan_id || '').trim());
+    if (!departmentBeforeProvisioning) {
+      updateRegistrationRow_(registrationSheet, registrationId, {
+        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_RECOVERY_REQUIRED,
+        tahap_provisioning: 'jurusan_tidak_aktif_saat_provisioning', diperbarui_pada: new Date()
+      });
+      return errorResponse_('Jurusan tidak lagi aktif. Provisioning dihentikan dan memerlukan pemeriksaan pengelola.');
+    }
 
-    // createClassDatabase_ sekarang melanjutkan Spreadsheet yang sama
-    // berdasarkan class_id yang tersimpan di Script Properties.
+    const classInfo = { classId: classId, classCode: String(registration.kode_kelas),
+      className: String(registration.nama_kelas), departmentId: String(registration.jurusan_id) };
     const database = createClassDatabase_(classInfo);
-
     updateRegistrationRow_(registrationSheet, registrationId, {
-      spreadsheet_id: database.spreadsheetId,
-      tahap_provisioning: 'menyiapkan_admin_awal',
-      diperbarui_pada: new Date()
+      spreadsheet_id: database.spreadsheetId, tahap_provisioning: 'menyiapkan_admin_awal', diperbarui_pada: new Date()
     });
 
-    const userId = createGlobalUserIfMissing_(
-      mainDb,
-      String(registration.nama_pendaftar),
-      String(registration.email_pendaftar)
-    );
-
+    const userId = createGlobalUserIfMissing_(mainDb, String(registration.nama_pendaftar), String(registration.email_pendaftar));
     createInitialClassAdmin_(database.spreadsheetId, {
-      userId: userId,
-      name: String(registration.nama_pendaftar),
-      email: String(registration.email_pendaftar)
+      userId: userId, name: String(registration.nama_pendaftar), email: String(registration.email_pendaftar)
     });
 
-    // Direktori ditulis sebagai provisioning dahulu agar belum dianggap
-    // sebagai kelas aktif oleh pembaca direktori.
     upsertClassDirectoryEntry_(mainDb.getSheetByName('DirektoriDatabase'), {
-      class_id: classId,
-      kode_kelas: classInfo.classCode,
-      nama_kelas: classInfo.className,
-      jurusan_id: classInfo.departmentId,
-      spreadsheet_id: database.spreadsheetId,
-      schema_version: database.schemaVersion,
-      status: 'provisioning',
-      dibuat_pada: new Date(),
-      diperbarui_pada: new Date()
+      class_id: classId, kode_kelas: classInfo.classCode, nama_kelas: classInfo.className,
+      jurusan_id: classInfo.departmentId, spreadsheet_id: database.spreadsheetId,
+      schema_version: database.schemaVersion, status: 'provisioning',
+      dibuat_pada: new Date(), diperbarui_pada: new Date()
     });
 
     setClassDatabaseStatus_(database.spreadsheetId, 'active');
-
     upsertClassDirectoryEntry_(mainDb.getSheetByName('DirektoriDatabase'), {
-      class_id: classId,
-      kode_kelas: classInfo.classCode,
-      nama_kelas: classInfo.className,
-      jurusan_id: classInfo.departmentId,
-      spreadsheet_id: database.spreadsheetId,
-      schema_version: database.schemaVersion,
-      status: 'active',
-      dibuat_pada: new Date(),
-      diperbarui_pada: new Date()
+      class_id: classId, kode_kelas: classInfo.classCode, nama_kelas: classInfo.className,
+      jurusan_id: classInfo.departmentId, spreadsheet_id: database.spreadsheetId,
+      schema_version: database.schemaVersion, status: 'active',
+      dibuat_pada: new Date(), diperbarui_pada: new Date()
     });
 
     updateRegistrationRow_(registrationSheet, registrationId, {
-      pendaftar_user_id: userId,
-      status: REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE,
-      tahap_provisioning: 'selesai',
-      diperbarui_pada: new Date()
+      pendaftar_user_id: userId, status: REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE,
+      tahap_provisioning: 'selesai', kode_verifikasi_salt: '', kode_verifikasi_hash: '',
+      verifikasi_kedaluwarsa: '', batas_pemulihan_provisioning: '', diperbarui_pada: new Date()
     });
-
     logEvent_('class_registration_activated', {
-      registrationId: registrationId,
-      classId: classId,
-      classCode: classInfo.classCode,
+      registrationId: registrationId, classId: classId, classCode: classInfo.classCode,
       spreadsheetId: database.spreadsheetId
     });
-
     return successResponse_({
-      status: 'active',
-      classCode: classInfo.classCode,
-      className: classInfo.className,
+      status: 'active', classCode: classInfo.classCode, className: classInfo.className,
       message: 'Email berhasil diverifikasi dan database kelas telah dibuat. Admin awal perlu mengatur PIN sebelum login.'
     });
   } catch (error) {
     logEvent_('class_registration_verification_error', {
-      registrationId: registrationId,
-      message: error && error.message ? error.message : 'unknown'
+      registrationId: registrationId, message: error && error.message ? error.message : 'unknown'
     });
-
-    // Status provisioning sengaja dipertahankan agar permohonan dapat
-    // dilanjutkan dengan kode email yang sama tanpa membuat database kedua.
     try {
       if (registrationId) {
         const db = getMainDatabase_();
@@ -404,143 +344,150 @@ function verifyClassRegistration(verificationData) {
         if (row && row.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
           updateRegistrationRow_(sheet, registrationId, {
             status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-            tahap_provisioning: 'gagal',
-            diperbarui_pada: new Date()
+            tahap_provisioning: 'gagal', diperbarui_pada: new Date()
           });
         }
       }
     } catch (ignored) {
-      logEvent_('class_registration_recovery_marker_failed', {
-        registrationId: registrationId
-      });
+      logEvent_('class_registration_recovery_marker_failed', { registrationId: registrationId });
     }
-
-    return errorResponse_('Verifikasi diterima, tetapi persiapan kelas belum selesai. Anda dapat mencoba melanjutkan kembali menggunakan kode verifikasi yang sama. ID permohonan: ' + registrationId);
+    return errorResponse_('Verifikasi diterima, tetapi persiapan kelas belum selesai. Jika status masih provisioning, proses dapat dilanjutkan dalam 24 jam. ID permohonan: ' + registrationId);
   } finally {
     lock.releaseLock();
   }
 }
-
 /** Validasi dan normalisasi formulir pendaftaran. */
 function validateClassRegistrationInput_(formData) {
-  if (!formData || typeof formData !== 'object') {
-    throw new Error('Data pendaftaran tidak tersedia.');
-  }
-
+  if (!formData || typeof formData !== 'object') throw new Error('Data pendaftaran tidak tersedia.');
   const input = {
-    className: String(formData.className || '').trim(),
-    classCode: String(formData.classCode || '').trim().toUpperCase(),
-    departmentId: String(formData.departmentId || '').trim(),
-    registrantName: String(formData.registrantName || '').trim(),
-    email: String(formData.email || '').trim().toLowerCase()
+    className: validateRequiredText_(formData.className, 'Nama kelas', 2, 100),
+    classCode: normalizeText_(formData.classCode).toUpperCase(),
+    departmentId: validateRequiredText_(formData.departmentId, 'ID jurusan', 1, 80),
+    registrantName: validateRequiredText_(formData.registrantName, 'Nama pendaftar', 2, 100),
+    email: validateEmail_(formData.email, 'Alamat email')
   };
-
-  if (input.className.length < 2 || input.className.length > 100) {
-    throw new Error('Nama kelas harus terdiri dari 2 sampai 100 karakter.');
-  }
   if (!/^[A-Z0-9_-]{2,24}$/.test(input.classCode)) {
     throw new Error('Kode kelas hanya boleh berisi 2–24 huruf, angka, garis bawah, atau tanda hubung.');
   }
-  if (!input.departmentId || input.departmentId.length > 80) {
-    throw new Error('Pilih jurusan yang terdaftar.');
-  }
-  if (input.registrantName.length < 2 || input.registrantName.length > 100) {
-    throw new Error('Nama pendaftar harus terdiri dari 2 sampai 100 karakter.');
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email) || input.email.length > 254) {
-    throw new Error('Alamat email tidak valid.');
-  }
-
   return input;
 }
 
-/** Tambahkan kolom registrasi baru di ujung sheet tanpa menggeser data lama. */
-function ensureRegistrationColumns_(mainDb) {
+/**
+ * Endpoint hanya memeriksa skema; endpoint tidak boleh mengubah struktur DB.
+ */
+function assertRegistrationColumns_(mainDb) {
   const sheet = mainDb.getSheetByName('RegistrasiKelas');
   if (!sheet) throw new Error('Sheet RegistrasiKelas tidak ditemukan.');
+  const lastColumn = sheet.getLastColumn();
+  if (lastColumn < 1) throw new Error('Header RegistrasiKelas belum tersedia.');
 
-  const lastColumn = Math.max(sheet.getLastColumn(), 1);
   const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0];
+  const seen = {};
+  headers.forEach(function(header) {
+    const key = String(header || '').trim();
+    if (!key) return;
+    if (seen[key]) throw new Error('Header RegistrasiKelas duplikat: ' + key);
+    seen[key] = true;
+  });
   const missing = REGISTRATION_EXTRA_COLUMNS.filter(function(column) {
     return headers.indexOf(column) === -1;
   });
-
   if (missing.length) {
-    sheet.getRange(1, lastColumn + 1, 1, missing.length).setValues([missing]);
-    sheet.getRange(1, lastColumn + 1, 1, missing.length).setFontWeight('bold');
+    throw new Error('Skema RegistrasiKelas belum dimigrasikan. Kolom yang diperlukan: ' + missing.join(', '));
   }
+}
+
+/**
+ * Migrasi manual skema registrasi. Jalankan hanya setelah backup Database Utama.
+ * Fungsi ini tidak dipanggil oleh endpoint pendaftaran/verifikasi.
+ */
+function migrateRegistrationSchema_() {
+  return withScriptLock_(function() {
+    const mainDb = getMainDatabase_();
+    const sheet = mainDb.getSheetByName('RegistrasiKelas');
+    if (!sheet) throw new Error('Sheet RegistrasiKelas tidak ditemukan.');
+    const lastColumn = Math.max(sheet.getLastColumn(), 1);
+    const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0];
+    const seen = {};
+    headers.forEach(function(header) {
+      const key = String(header || '').trim();
+      if (!key) return;
+      if (seen[key]) throw new Error('Header RegistrasiKelas duplikat: ' + key);
+      seen[key] = true;
+    });
+    const missing = REGISTRATION_EXTRA_COLUMNS.filter(function(column) {
+      return headers.indexOf(column) === -1;
+    });
+    if (missing.length) {
+      sheet.getRange(1, lastColumn + 1, 1, missing.length).setValues([missing]);
+      sheet.getRange(1, lastColumn + 1, 1, missing.length).setFontWeight('bold');
+    }
+    return { addedColumns: missing, totalRequiredColumns: REGISTRATION_EXTRA_COLUMNS.length };
+  });
 }
 
 /** Mencari jurusan aktif berdasarkan ID internal, bukan nama dari browser. */
 function findActiveDepartment_(mainDb, departmentId) {
   const sheet = mainDb.getSheetByName('Jurusan');
   if (!sheet || sheet.getLastRow() < 2) return null;
-
   const values = sheet.getDataRange().getDisplayValues();
   const headers = values[0];
   const idIndex = headers.indexOf('jurusan_id');
   const statusIndex = headers.indexOf('status');
   const nameIndex = headers.indexOf('nama_jurusan');
+  if (idIndex < 0 || statusIndex < 0) throw new Error('Struktur sheet Jurusan tidak sesuai.');
 
-  if (idIndex < 0 || statusIndex < 0) {
-    throw new Error('Struktur sheet Jurusan tidak sesuai.');
-  }
-
+  let match = null;
+  let idCount = 0;
   for (let i = 1; i < values.length; i++) {
-    if (values[i][idIndex] === departmentId &&
-        String(values[i][statusIndex]).toLowerCase() === 'aktif') {
-      return {
-        departmentId: departmentId,
-        departmentName: nameIndex >= 0 ? values[i][nameIndex] : ''
-      };
+    if (normalizeText_(values[i][idIndex]) !== departmentId) continue;
+    idCount++;
+    if (String(values[i][statusIndex] || '').trim().toLowerCase() !== 'aktif') {
+      throw new Error('ID jurusan ditemukan tetapi statusnya tidak aktif atau tidak konsisten.');
     }
+    match = {
+      departmentId: departmentId,
+      departmentName: nameIndex >= 0 ? normalizeText_(values[i][nameIndex]) : ''
+    };
   }
-  return null;
+  if (idCount > 1) throw new Error('ID jurusan ditemukan lebih dari satu kali. Perbaiki duplikasi sebelum registrasi.');
+  return match;
 }
 
 /** Cek kode kelas terhadap permohonan yang masih berlaku dan direktori kelas. */
 function classCodeExists_(registrationSheet, directorySheet, classCode) {
+  if (!registrationSheet || !directorySheet) throw new Error('Sheet registrasi atau direktori tidak ditemukan.');
+  const normalizedCode = normalizeText_(classCode).toUpperCase();
   const registrationRows = registrationSheet.getDataRange().getValues();
-  if (registrationRows.length > 1) {
+  if (registrationRows.length > 0) {
     const headers = registrationRows[0];
     const codeIndex = headers.indexOf('kode_kelas');
     const statusIndex = headers.indexOf('status');
     const expiryIndex = headers.indexOf('verifikasi_kedaluwarsa');
-
+    if (codeIndex < 0 || statusIndex < 0) throw new Error('Kolom kode_kelas/status RegistrasiKelas tidak ditemukan.');
     for (let i = 1; i < registrationRows.length; i++) {
-      const rowCode = String(registrationRows[i][codeIndex] || '').trim().toUpperCase();
-      const status = String(registrationRows[i][statusIndex] || '');
-      if (rowCode !== String(classCode).toUpperCase() ||
-          status === REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED) {
-        continue;
-      }
-
-      // Permohonan pending yang sudah kedaluwarsa tidak lagi mengunci kode.
-      // Provisioning tetap mengunci kode karena email sudah diverifikasi.
-      if (status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING &&
-          expiryIndex >= 0) {
-        const expiryValue = registrationRows[i][expiryIndex];
-        const expiry = expiryValue instanceof Date
-          ? expiryValue
-          : new Date(expiryValue);
-        if (!expiryValue || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
-          continue;
-        }
+      const rowCode = normalizeText_(registrationRows[i][codeIndex]).toUpperCase();
+      const status = normalizeText_(registrationRows[i][statusIndex]).toLowerCase();
+      if (rowCode !== normalizedCode || status === REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED) continue;
+      if (status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING && expiryIndex >= 0) {
+        const rawExpiry = registrationRows[i][expiryIndex];
+        const expiry = rawExpiry instanceof Date ? rawExpiry : new Date(rawExpiry);
+        if (!rawExpiry || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) continue;
       }
       return true;
     }
   }
 
   const directoryRows = directorySheet.getDataRange().getDisplayValues();
-  if (directoryRows.length > 1) {
+  if (directoryRows.length > 0) {
     const headers = directoryRows[0];
     const codeIndex = headers.indexOf('kode_kelas');
     const statusIndex = headers.indexOf('status');
+    if (codeIndex < 0 || statusIndex < 0) throw new Error('Kolom kode_kelas/status DirektoriDatabase tidak ditemukan.');
     for (let i = 1; i < directoryRows.length; i++) {
-      if (String(directoryRows[i][codeIndex] || '').trim().toUpperCase() === String(classCode).toUpperCase() &&
-          String(directoryRows[i][statusIndex]).toLowerCase() !== 'nonaktif') {
-        return true;
-      }
+      const rowCode = normalizeText_(directoryRows[i][codeIndex]).toUpperCase();
+      const status = normalizeText_(directoryRows[i][statusIndex]).toLowerCase();
+      if (rowCode === normalizedCode && status !== 'nonaktif') return true;
     }
   }
   return false;
@@ -718,36 +665,40 @@ function findRegistrationById_(sheet, registrationId) {
   if (!sheet || sheet.getLastRow() < 2) return null;
   const values = sheet.getDataRange().getValues();
   const headers = values[0];
-
+  const idIndex = headers.indexOf('registrasi_id');
+  if (idIndex < 0) throw new Error('Kolom registrasi_id tidak ditemukan.');
+  let match = null;
   for (let i = 1; i < values.length; i++) {
-    const row = {};
-    headers.forEach(function(header, index) { row[header] = values[i][index]; });
-    if (String(row.registrasi_id) === registrationId) return row;
+    if (String(values[i][idIndex] || '').trim() !== registrationId) continue;
+    if (match) throw new Error('ID registrasi ditemukan lebih dari satu kali. Proses dihentikan demi keamanan.');
+    match = {};
+    headers.forEach(function(header, index) { match[header] = values[i][index]; });
+    match.__rowNumber = i + 1;
   }
-  return null;
+  return match;
 }
 
 /** Perbarui kolom tertentu pada permohonan tanpa menulis ulang seluruh baris. */
 function updateRegistrationRow_(sheet, registrationId, updates) {
+  if (!sheet || sheet.getLastRow() < 2) throw new Error('Permohonan pendaftaran tidak ditemukan.');
   const values = sheet.getDataRange().getValues();
   const headers = values[0];
   const idIndex = headers.indexOf('registrasi_id');
   if (idIndex < 0) throw new Error('Kolom registrasi_id tidak ditemukan.');
-
   let rowNumber = 0;
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][idIndex]) === registrationId) {
-      rowNumber = i + 1;
-      break;
-    }
+    if (String(values[i][idIndex] || '').trim() !== registrationId) continue;
+    if (rowNumber) throw new Error('ID registrasi duplikat. Pembaruan dibatalkan.');
+    rowNumber = i + 1;
   }
   if (!rowNumber) throw new Error('Permohonan pendaftaran tidak ditemukan.');
-
+  const row = values[rowNumber - 1].slice();
   Object.keys(updates).forEach(function(key) {
     const columnIndex = headers.indexOf(key);
     if (columnIndex < 0) throw new Error('Kolom ' + key + ' tidak ditemukan.');
-    sheet.getRange(rowNumber, columnIndex + 1).setValue(updates[key]);
+    row[columnIndex] = updates[key];
   });
+  sheet.getRange(rowNumber, 1, 1, headers.length).setValues([row]);
 }
 
 /** Membuat atau mengambil identitas pengguna global berdasarkan email. */
