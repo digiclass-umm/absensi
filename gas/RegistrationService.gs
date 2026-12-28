@@ -199,11 +199,15 @@ function verifyClassRegistration(verificationData) {
 
     if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE &&
         attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-      updateRegistrationRow_(registrationSheet, registrationId, {
-        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-        tahap_provisioning: 'batas_percobaan_verifikasi',
-        diperbarui_pada: new Date()
-      });
+      // Jangan mengubah status provisioning menjadi failed: database kelas
+      // mungkin sudah dibuat dan harus tetap dapat dipulihkan oleh pengelola.
+      if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
+        updateRegistrationRow_(registrationSheet, registrationId, {
+          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
+          tahap_provisioning: 'batas_percobaan_verifikasi',
+          diperbarui_pada: new Date()
+        });
+      }
       return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Hubungi pengelola DIGICLASS untuk pemeriksaan permohonan.');
     }
 
@@ -215,7 +219,8 @@ function verifyClassRegistration(verificationData) {
         const nextAttempts = attempts + 1;
         updateRegistrationRow_(registrationSheet, registrationId, {
           percobaan_verifikasi: nextAttempts,
-          status: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+          status: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS &&
+            registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING
             ? REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED
             : registration.status,
           tahap_provisioning: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
