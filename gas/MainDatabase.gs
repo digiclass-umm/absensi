@@ -15,7 +15,8 @@ const MAIN_DATABASE_OPTIONAL_HEADERS = Object.freeze({
   RegistrasiKelas: [
     'nama_pendaftar', 'kode_verifikasi_salt', 'kode_verifikasi_hash',
     'verifikasi_kedaluwarsa', 'percobaan_verifikasi', 'terverifikasi_pada',
-    'spreadsheet_id', 'kode_verifikasi_versi_hash', 'percobaan_diblokir_sampai'
+    'spreadsheet_id', 'kode_verifikasi_versi_hash', 'percobaan_diblokir_sampai',
+    'batas_pemulihan_provisioning'
   ],
   LogUtama: ['correlation_id']
 });
