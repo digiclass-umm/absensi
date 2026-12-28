@@ -11,6 +11,14 @@ const MAIN_DATABASE_PROPERTY_KEY = 'DIGICLASS_MAIN_DATABASE_ID';
 const MAIN_DATABASE_SCHEMA_VERSION = '1.0.0';
 const MAIN_DATABASE_INSTITUTION_ID = 'UMMALUKU';
 const MAIN_DATABASE_REQUIRED_SETTINGS = ['schema_version', 'institution_id'];
+const MAIN_DATABASE_OPTIONAL_HEADERS = Object.freeze({
+  RegistrasiKelas: [
+    'nama_pendaftar', 'kode_verifikasi_salt', 'kode_verifikasi_hash',
+    'verifikasi_kedaluwarsa', 'percobaan_verifikasi', 'terverifikasi_pada',
+    'spreadsheet_id', 'kode_verifikasi_versi_hash', 'percobaan_diblokir_sampai'
+  ],
+  LogUtama: ['correlation_id']
+});
 
 const MAIN_DATABASE_SHEETS = Object.freeze({
   Institusi: [
@@ -152,8 +160,17 @@ function validateMainDatabaseSheets_(spreadsheet, allowMissing) {
     const duplicates = nonEmpty.filter(function(value, index) {
       return nonEmpty.indexOf(value) !== index;
     });
-    const matches = actual.length === expected.length &&
-      expected.every(function(header, index) { return actual[index] === header; });
+    const optional = MAIN_DATABASE_OPTIONAL_HEADERS[sheetName] || [];
+    const requiredPrefixMatches = expected.every(function(header, index) {
+      return actual[index] === header;
+    });
+    const extraHeaders = actual.slice(expected.length);
+    const extrasAllowed = extraHeaders.every(function(header) {
+      return optional.indexOf(header) !== -1;
+    });
+    const matches = requiredPrefixMatches &&
+      actual.length >= expected.length &&
+      (extraHeaders.length === 0 || extrasAllowed);
 
     if (duplicates.length || !matches) {
       throw new Error(
