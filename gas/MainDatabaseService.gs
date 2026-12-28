@@ -228,6 +228,15 @@ function testMainDatabaseOverview() {
  * Aman dijalankan ulang karena menggunakan institusi_id tetap (upsert).
  * Jalankan manual dari Apps Script Editor, bukan endpoint publik.
  */
+/**
+ * Pemeriksaan baca-saja untuk menampilkan daftar jurusan di Execution log.
+ */
+function testMainDepartments() {
+  const departments = listMainDepartments();
+  Logger.log(JSON.stringify(departments, null, 2));
+  return departments;
+}
+
 function initializeMainInstitutionProfile() {
   return saveMainInstitutionProfile({
     institutionId: 'UMMALUKU',
