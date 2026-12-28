@@ -1,7 +1,7 @@
 /**
  * DIGICLASS — Database Utama.
  *
- * Jalankan initializeMainDatabase() secara manual satu kali dari Apps Script
+ * Jalankan initializeMainDatabase_() secara manual satu kali dari Apps Script
  * Editor oleh pemilik aplikasi. Fungsi ini bukan endpoint publik.
  *
  * ID Spreadsheet disimpan pada Script Properties, bukan di repository/frontend.
@@ -52,7 +52,7 @@ const MAIN_DATABASE_SHEETS = Object.freeze({
  *
  * @return {{spreadsheetName:string, spreadsheetUrl:string, schemaVersion:string}}
  */
-function initializeMainDatabase() {
+function initializeMainDatabase_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) {
     throw new Error('Inisialisasi Database Utama sedang berjalan. Coba kembali.');
@@ -103,7 +103,7 @@ function getMainDatabase_() {
 
   if (!spreadsheetId) {
     throw new Error(
-      'Database Utama belum diinisialisasi. Jalankan initializeMainDatabase() dari Apps Script Editor.'
+      'Database Utama belum diinisialisasi. Jalankan initializeMainDatabase_() dari Apps Script Editor.'
     );
   }
 
