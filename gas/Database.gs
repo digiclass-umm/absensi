@@ -4,7 +4,7 @@
  * Each class uses one Spreadsheet. The class registry is stored inside
  * that same Spreadsheet; there is no central registry.
  *
- * Run initializeClassDatabase(options) as the class manager. The effective
+ * Legacy initializer retained for controlled editor-side maintenance only. The effective
  * Google account must match options.managerEmail. When deployed for managers,
  * use "Execute as: User accessing the web app" so the Spreadsheet is created
  * in that manager's Drive.
@@ -94,7 +94,7 @@ const DATABASE_SHEETS = Object.freeze({
  * @return {{spreadsheetId:string, spreadsheetUrl:string,
  *   spreadsheetName:string, classCode:string, schemaVersion:string}}
  */
-function initializeClassDatabase(options) {
+function initializeClassDatabase_(options) {
   const setup = validateDatabaseSetupOptions_(options);
   const effectiveEmail = String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
 
@@ -345,7 +345,7 @@ function writeMasterRegistry_(spreadsheet, setup, effectiveEmail) {
  * The browser must not be allowed to choose the manager identity.
  * @return {{ok:boolean, data?:{managerEmail:string}, message?:string}}
  */
-function getDatabaseSetupContext() {
+function getDatabaseSetupContext_() {
   const managerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
   if (!managerEmail) {
     return errorResponse_(
@@ -361,7 +361,7 @@ function getDatabaseSetupContext() {
  * @param {{className:string, classCode:string, spreadsheetId?:string}} formData
  * @return {{ok:boolean, data?:Object, message?:string}}
  */
-function submitClassDatabaseSetup(formData) {
+function submitClassDatabaseSetup_(formData) {
   const managerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
   if (!managerEmail) {
     return errorResponse_(
@@ -377,7 +377,7 @@ function submitClassDatabaseSetup(formData) {
   }
 
   try {
-    const result = initializeClassDatabase({
+    const result = initializeClassDatabase_({
       className: formData && formData.className,
       classCode: formData && formData.classCode,
       spreadsheetId: formData && formData.spreadsheetId,
