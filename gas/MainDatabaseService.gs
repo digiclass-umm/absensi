@@ -39,7 +39,7 @@ function saveMainInstitutionProfile(data) {
   );
   const email = String(input.officialEmail || '').trim().toLowerCase();
 
-  if (email && !/^[^\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Email resmi institusi tidak valid.');
   }
 
