@@ -124,6 +124,9 @@ function initializeClassDatabase(options) {
     spreadsheet = SpreadsheetApp.create('DIGICLASS - ' + setup.className);
   }
 
+  // Validate every existing sheet and registry before making any changes.
+  // This prevents a late registry conflict from leaving a partially initialized file.
+  validateDatabaseSpreadsheet_(spreadsheet, setup);
   ensureDatabaseSheets_(spreadsheet);
   writeMasterRegistry_(spreadsheet, setup, effectiveEmail);
 
@@ -174,6 +177,55 @@ function validateDatabaseSetupOptions_(options) {
     managerEmail: managerEmail,
     spreadsheetId: spreadsheetId
   };
+}
+
+/**
+ * Preflight validation: no writes are performed here.
+ * @param {GoogleAppsScript.Spreadsheet.Spreadsheet} spreadsheet
+ * @param {{className:string, classCode:string, managerEmail:string}} setup
+ */
+function validateDatabaseSpreadsheet_(spreadsheet, setup) {
+  Object.keys(DATABASE_SHEETS).forEach(function(sheetName) {
+    const sheet = spreadsheet.getSheetByName(sheetName);
+    if (!sheet || sheet.getLastRow() === 0) return;
+
+    const expectedHeaders = DATABASE_SHEETS[sheetName];
+    const actualHeaders = sheet.getRange(1, 1, 1, expectedHeaders.length)
+      .getDisplayValues()[0];
+    const matches = expectedHeaders.every(function(header, index) {
+      return actualHeaders[index] === header;
+    });
+
+    if (!matches) {
+      throw new Error(
+        'Header sheet "' + sheetName +
+        '" tidak sesuai. Tidak ada perubahan yang dilakukan pada Spreadsheet.'
+      );
+    }
+  });
+
+  const registrySheet = spreadsheet.getSheetByName('MasterRegistry');
+  if (!registrySheet || registrySheet.getLastRow() <= 1) return;
+
+  const registryRows = registrySheet.getRange(
+    2, 1, registrySheet.getLastRow() - 1, 2
+  ).getDisplayValues();
+  const registry = {};
+  registryRows.forEach(function(row) {
+    if (row[0]) registry[String(row[0])] = String(row[1]);
+  });
+
+  if (registry.class_code && registry.class_code !== setup.classCode) {
+    throw new Error(
+      'Spreadsheet ini sudah terdaftar untuk kode kelas yang berbeda. Tidak ada perubahan.'
+    );
+  }
+  if (registry.manager_email &&
+      registry.manager_email.toLowerCase() !== setup.managerEmail.toLowerCase()) {
+    throw new Error(
+      'Spreadsheet ini sudah terdaftar atas nama pengelola lain. Tidak ada perubahan.'
+    );
+  }
 }
 
 /**
@@ -267,11 +319,22 @@ function writeMasterRegistry_(spreadsheet, setup, effectiveEmail) {
     return [key, metadata[key]];
   });
 
-  if (sheet.getLastRow() > 1) {
-    sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).clearContent();
-  }
-  if (rows.length) {
-    sheet.getRange(2, 1, rows.length, 2).setValues(rows);
-  }
+  // Update known metadata keys in place and preserve any additional registry rows.
+  const existingRows = sheet.getLastRow() > 1
+    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getDisplayValues()
+    : [];
+  const rowByKey = {};
+  existingRows.forEach(function(row, index) {
+    if (row[0]) rowByKey[String(row[0])] = index + 2;
+  });
+
+  rows.forEach(function(row) {
+    const existingRow = rowByKey[row[0]];
+    if (existingRow) {
+      sheet.getRange(existingRow, 2).setValue(row[1]);
+    } else {
+      sheet.appendRow(row);
+    }
+  });
   sheet.autoResizeColumns(1, 2);
 }
