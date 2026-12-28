@@ -10,6 +10,7 @@ Direktori ini berisi sumber kode satu aplikasi DIGICLASS yang melayani banyak ke
 | Config.gs | Konfigurasi aplikasi dan Script Properties |
 | Utils.gs | Validasi umum, respons, logging aman, dan penanganan error |
 | MainDatabase.gs | Skema dan inisialisasi Database Utama |
+| MainDatabaseService.gs | Pengelolaan profil institusi dan jurusan pada Database Utama (fungsi internal pengelola) |
 | ClassDatabase.gs | Skema dan provisioning Database Jurusan/Kelas |
 | RegistrationService.gs | Pendaftaran kelas terbuka, verifikasi, dan provisioning terkoordinasi |
 | Auth.gs | Autentikasi, logout, PIN/password, dan sesi |
