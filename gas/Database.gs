@@ -338,3 +338,68 @@ function writeMasterRegistry_(spreadsheet, setup, effectiveEmail) {
   });
   sheet.autoResizeColumns(1, 2);
 }
+
+
+/**
+ * Returns the Google identity under which this web-app request is executing.
+ * The browser must not be allowed to choose the manager identity.
+ * @return {{ok:boolean, data?:{managerEmail:string}, message?:string}}
+ */
+function getDatabaseSetupContext() {
+  const managerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
+  if (!managerEmail) {
+    return errorResponse_(
+      'Email Google tidak dapat dibaca. Periksa pengaturan deployment web app.'
+    );
+  }
+  return successResponse_({ managerEmail: managerEmail });
+}
+
+/**
+ * Web UI entry point. Manager identity is derived on the server, never trusted
+ * from form data. A per-user lock avoids duplicate first-use initialization.
+ * @param {{className:string, classCode:string, spreadsheetId?:string}} formData
+ * @return {{ok:boolean, data?:Object, message?:string}}
+ */
+function submitClassDatabaseSetup(formData) {
+  const managerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
+  if (!managerEmail) {
+    return errorResponse_(
+      'Email Google tidak dapat dibaca. Pastikan deployment berjalan sebagai pengguna yang mengakses.'
+    );
+  }
+
+  const lock = LockService.getUserLock();
+  if (!lock.tryLock(30000)) {
+    return errorResponse_(
+      'Proses persiapan database lain sedang berjalan. Tunggu sebentar lalu coba kembali.'
+    );
+  }
+
+  try {
+    const result = initializeClassDatabase({
+      className: formData && formData.className,
+      classCode: formData && formData.classCode,
+      spreadsheetId: formData && formData.spreadsheetId,
+      managerEmail: managerEmail
+    });
+    logEvent_('class_database_initialized', {
+      classCode: result.classCode,
+      spreadsheetId: result.spreadsheetId,
+      managerEmail: managerEmail
+    });
+    return successResponse_(result);
+  } catch (error) {
+    logEvent_('class_database_initialization_failed', {
+      managerEmail: managerEmail,
+      message: error && error.message ? error.message : 'unknown'
+    });
+    return errorResponse_(
+      error && error.message
+        ? error.message
+        : 'Database kelas belum dapat disiapkan. Periksa akses Google Drive dan coba kembali.'
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
