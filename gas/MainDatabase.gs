@@ -9,6 +9,8 @@
 
 const MAIN_DATABASE_PROPERTY_KEY = 'DIGICLASS_MAIN_DATABASE_ID';
 const MAIN_DATABASE_SCHEMA_VERSION = '1.0.0';
+const MAIN_DATABASE_INSTITUTION_ID = 'UMMALUKU';
+const MAIN_DATABASE_REQUIRED_SETTINGS = ['schema_version', 'institution_id'];
 
 const MAIN_DATABASE_SHEETS = Object.freeze({
   Institusi: [
@@ -62,22 +64,29 @@ function initializeMainDatabase_() {
     const properties = PropertiesService.getScriptProperties();
     let spreadsheetId = properties.getProperty(MAIN_DATABASE_PROPERTY_KEY);
     let spreadsheet;
+    let createdNow = false;
 
     if (spreadsheetId) {
       spreadsheet = SpreadsheetApp.openById(spreadsheetId);
     } else {
       spreadsheet = SpreadsheetApp.create('DIGICLASS - DATABASE UTAMA');
+      createdNow = true;
       spreadsheetId = spreadsheet.getId();
       // Simpan segera agar proses dapat dilanjutkan jika inisialisasi sheet gagal.
       properties.setProperty(MAIN_DATABASE_PROPERTY_KEY, spreadsheetId);
     }
 
-    validateMainDatabaseSheets_(spreadsheet);
-    ensureMainDatabaseSheets_(spreadsheet);
+    if (createdNow) {
+      ensureMainDatabaseSheets_(spreadsheet);
+    } else {
+      validateMainDatabaseSheets_(spreadsheet, false);
+    }
 
     const settings = spreadsheet.getSheetByName('PengaturanUtama');
     upsertMainSetting_(settings, 'schema_version', MAIN_DATABASE_SCHEMA_VERSION,
       'Versi skema Database Utama');
+    upsertMainSetting_(settings, 'institution_id', MAIN_DATABASE_INSTITUTION_ID,
+      'Identitas institusi pemilik Database Utama');
     upsertMainSetting_(settings, 'initialized_at', new Date().toISOString(),
       'Waktu inisialisasi pertama');
 
@@ -98,16 +107,25 @@ function initializeMainDatabase_() {
  * @return {GoogleAppsScript.Spreadsheet.Spreadsheet}
  */
 function getMainDatabase_() {
-  const spreadsheetId = PropertiesService.getScriptProperties()
-    .getProperty(MAIN_DATABASE_PROPERTY_KEY);
+  const spreadsheetId = String(PropertiesService.getScriptProperties()
+    .getProperty(MAIN_DATABASE_PROPERTY_KEY) || '').trim();
 
-  if (!spreadsheetId) {
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(spreadsheetId)) {
     throw new Error(
-      'Database Utama belum diinisialisasi. Jalankan initializeMainDatabase_() dari Apps Script Editor.'
+      'ID Database Utama belum tersedia atau tidak valid. Periksa Script Properties.'
     );
   }
 
-  return SpreadsheetApp.openById(spreadsheetId);
+  let spreadsheet;
+  try {
+    spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+  } catch (error) {
+    throw new Error('Database Utama tidak dapat dibuka. Periksa ID dan akses Spreadsheet.');
+  }
+
+  validateMainDatabaseSheets_(spreadsheet, false);
+  validateMainDatabaseIdentity_(spreadsheet);
+  return spreadsheet;
 }
 
 /**
@@ -116,24 +134,68 @@ function getMainDatabase_() {
  *
  * @param {GoogleAppsScript.Spreadsheet.Spreadsheet} spreadsheet
  */
-function validateMainDatabaseSheets_(spreadsheet) {
+function validateMainDatabaseSheets_(spreadsheet, allowMissing) {
   Object.keys(MAIN_DATABASE_SHEETS).forEach(function(sheetName) {
     const sheet = spreadsheet.getSheetByName(sheetName);
-    if (!sheet || sheet.getLastRow() === 0) return;
+    if (!sheet) {
+      if (allowMissing === true) return;
+      throw new Error('Sheet wajib Database Utama "' + sheetName + '" tidak ditemukan.');
+    }
+    if (sheet.getLastRow() < 1 || sheet.getLastColumn() < 1) {
+      throw new Error('Sheet Database Utama "' + sheetName + '" kosong atau belum memiliki header.');
+    }
 
     const expected = MAIN_DATABASE_SHEETS[sheetName];
-    const actual = sheet.getRange(1, 1, 1, expected.length).getDisplayValues()[0];
-    const matches = expected.every(function(header, index) {
-      return actual[index] === header;
+    const actual = sheet.getRange(1, 1, 1, sheet.getLastColumn())
+      .getDisplayValues()[0].map(function(value) { return String(value || '').trim(); });
+    const nonEmpty = actual.filter(function(value) { return value !== ''; });
+    const duplicates = nonEmpty.filter(function(value, index) {
+      return nonEmpty.indexOf(value) !== index;
     });
+    const matches = actual.length === expected.length &&
+      expected.every(function(header, index) { return actual[index] === header; });
 
-    if (!matches) {
+    if (duplicates.length || !matches) {
       throw new Error(
-        'Header sheet Database Utama "' + sheetName +
-        '" tidak sesuai. Tidak ada data yang ditimpa.'
+        'Struktur header sheet Database Utama "' + sheetName +
+        '" tidak sesuai atau memiliki header duplikat. Tidak ada data yang diubah.'
       );
     }
   });
+}
+
+/**
+ * Memastikan database memiliki penanda identitas institusi dan versi skema.
+ * Marker ditulis saat inisialisasi resmi, bukan ditebak dari nama file.
+ */
+function validateMainDatabaseIdentity_(spreadsheet) {
+  const sheet = spreadsheet.getSheetByName('PengaturanUtama');
+  if (!sheet || sheet.getLastRow() < 2) {
+    throw new Error('Identitas Database Utama belum tercatat. Jalankan inisialisasi resmi setelah pemeriksaan.');
+  }
+
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getDisplayValues();
+  const settings = {};
+  rows.forEach(function(row) {
+    const key = String(row[0] || '').trim();
+    if (!key) return;
+    if (Object.prototype.hasOwnProperty.call(settings, key)) {
+      throw new Error('Pengaturan Database Utama memiliki kunci duplikat: ' + key);
+    }
+    settings[key] = String(row[1] || '').trim();
+  });
+
+  MAIN_DATABASE_REQUIRED_SETTINGS.forEach(function(key) {
+    if (!settings[key]) {
+      throw new Error('Penanda identitas Database Utama tidak lengkap: ' + key);
+    }
+  });
+  if (settings.institution_id !== MAIN_DATABASE_INSTITUTION_ID) {
+    throw new Error('Database Utama bukan milik institusi DIGICLASS yang diharapkan.');
+  }
+  if (settings.schema_version !== MAIN_DATABASE_SCHEMA_VERSION) {
+    throw new Error('Versi skema Database Utama tidak didukung. Diperlukan pemeriksaan migrasi.');
+  }
 }
 
 /**
@@ -175,21 +237,39 @@ function ensureMainDatabaseSheets_(spreadsheet) {
  * @param {string} description
  */
 function upsertMainSetting_(sheet, key, value, description) {
-  const lastRow = sheet.getLastRow();
+  if (!sheet || sheet.getLastColumn() !== 4 || sheet.getLastRow() < 1) {
+    throw new Error('Struktur PengaturanUtama tidak valid.');
+  }
 
+  const headers = sheet.getRange(1, 1, 1, 4).getDisplayValues()[0];
+  const expected = MAIN_DATABASE_SHEETS.PengaturanUtama;
+  if (expected.some(function(header, index) { return headers[index] !== header; })) {
+    throw new Error('Header PengaturanUtama tidak sesuai.');
+  }
+
+  const normalizedKey = String(key || '').trim();
+  if (!normalizedKey) throw new Error('Kunci pengaturan tidak boleh kosong.');
+
+  const lastRow = sheet.getLastRow();
+  const matches = [];
   if (lastRow > 1) {
     const keys = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
     for (let index = 0; index < keys.length; index++) {
-      if (keys[index][0] === key) {
-        // Timestamp inisialisasi pertama tidak boleh berubah saat fungsi diulang.
-        if (key !== 'initialized_at') {
-          sheet.getRange(index + 2, 2, 1, 3)
-            .setValues([[value, description, new Date()]]);
-        }
-        return;
+      if (String(keys[index][0] || '').trim() === normalizedKey) {
+        matches.push(index + 2);
       }
     }
   }
-
-  sheet.appendRow([key, value, description, new Date()]);
+  if (matches.length > 1) {
+    throw new Error('Kunci PengaturanUtama duplikat: ' + normalizedKey + '. Perlu rekonsiliasi manual.');
+  }
+  if (matches.length === 1) {
+    // initialized_at adalah timestamp pertama dan tidak boleh berubah.
+    if (normalizedKey !== 'initialized_at') {
+      sheet.getRange(matches[0], 2, 1, 3)
+        .setValues([[value, description, new Date()]]);
+    }
+    return;
+  }
+  sheet.appendRow([normalizedKey, value, description, new Date()]);
 }
