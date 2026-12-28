@@ -193,18 +193,40 @@ function verifyClassRegistration(verificationData) {
       return errorResponse_('Permohonan ini tidak dapat diverifikasi. Silakan hubungi pengelola DIGICLASS.');
     }
 
-    // Kode tetap diwajibkan saat melanjutkan provisioning agar registrationId
-    // saja tidak cukup untuk membuat atau mengaktifkan database kelas.
+    // Status aktif hanya perlu dikonfirmasi setelah kode cocok. Untuk permohonan
+    // yang belum aktif, batas percobaan diperiksa sebelum validasi kode.
     const attempts = Number(registration.percobaan_verifikasi || 0);
+
+    if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE &&
+        attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
+      updateRegistrationRow_(registrationSheet, registrationId, {
+        status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
+        tahap_provisioning: 'batas_percobaan_verifikasi',
+        diperbarui_pada: new Date()
+      });
+      return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Hubungi pengelola DIGICLASS untuk pemeriksaan permohonan.');
+    }
+
     const expectedHash = String(registration.kode_verifikasi_hash || '');
     const actualHash = hashRegistrationCode_(code, registration.kode_verifikasi_salt);
 
     if (!expectedHash || !constantTimeStringEquals_(expectedHash, actualHash)) {
       if (registration.status !== REGISTRATION_CONFIG.REGISTRATION_STATUS_ACTIVE) {
+        const nextAttempts = attempts + 1;
         updateRegistrationRow_(registrationSheet, registrationId, {
-          percobaan_verifikasi: attempts + 1,
+          percobaan_verifikasi: nextAttempts,
+          status: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+            ? REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED
+            : registration.status,
+          tahap_provisioning: nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS
+            ? 'batas_percobaan_verifikasi'
+            : registration.tahap_provisioning,
           diperbarui_pada: new Date()
         });
+
+        if (nextAttempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
+          return errorResponse_('Batas lima percobaan kode verifikasi telah tercapai. Permohonan dikunci; hubungi pengelola DIGICLASS.');
+        }
       }
       return errorResponse_('Kode verifikasi tidak sesuai.');
     }
@@ -215,17 +237,6 @@ function verifyClassRegistration(verificationData) {
         classCode: registration.kode_kelas,
         message: 'Pendaftaran kelas ini sudah berhasil diverifikasi.'
       });
-    }
-
-    if (attempts >= REGISTRATION_CONFIG.MAX_VERIFICATION_ATTEMPTS) {
-      if (registration.status === REGISTRATION_CONFIG.REGISTRATION_STATUS_PENDING) {
-        updateRegistrationRow_(registrationSheet, registrationId, {
-          status: REGISTRATION_CONFIG.REGISTRATION_STATUS_FAILED,
-          tahap_provisioning: 'batas_percobaan_verifikasi',
-          diperbarui_pada: new Date()
-        });
-      }
-      return errorResponse_('Batas percobaan kode verifikasi telah tercapai. Hubungi pengelola DIGICLASS untuk pemeriksaan permohonan.');
     }
 
     let classId = String(registration.class_id || '').trim();
@@ -693,9 +704,11 @@ function createGlobalUserIfMissing_(mainDb, name, email) {
       if (matchedRow) throw new Error('Email ditemukan lebih dari satu kali di PenggunaUtama.');
       matchedRow = i + 1;
 
-      const existingStatus = String(values[i][statusIndex] || '').toLowerCase();
-      if (existingStatus === 'nonaktif' || existingStatus === 'blocked') {
-        throw new Error('Akun email ini tidak diizinkan mendaftar.');
+      const existingStatus = String(values[i][statusIndex] || '').trim().toLowerCase();
+      // Hanya akun global yang secara eksplisit berstatus aktif yang dapat
+      // dipakai kembali. Status kosong/tidak dikenal ditolak secara default.
+      if (existingStatus !== 'aktif') {
+        throw new Error('Akun email ini tidak berstatus aktif dan tidak diizinkan mendaftar. Hubungi pengelola DIGICLASS.');
       }
     }
   }
